@@ -1,14 +1,14 @@
 import { LogEntry, isLogConsistent } from "./LogEntry";
 import { Address } from "../struct/Address";
 
-//response from followers
+// structure response from followers
 export interface AppendEntriesResponse {
     term: number;
     success: boolean;
     matchIndex?: number;  // last index Ithat successfully to replicate
 }
 
-// request by leader to followers
+// structure request by leader to followers
 export interface AppendEntriesRequest {
     term: number;
     leaderId: Address;
@@ -39,7 +39,7 @@ export class ReplicationManager {
         this.matchIndex.clear();
     }
 
-    // request for the follower
+    // request for the follower, leader send (leader)
     createAppendEntriesRequest(
         nodeAddr: string,
         currentTerm: number,
@@ -47,7 +47,7 @@ export class ReplicationManager {
         log: LogEntry[],
         commitIndex: number
     ): AppendEntriesRequest {
-        const nextIdx = this.nextIndex.get(nodeAddr) || 1; // log index that haven't own by follower
+        const nextIdx = this.getNextIndex(nodeAddr) || 1; // log index that haven't own by follower
         const prevLogIndex = nextIdx - 1;
         const prevLogTerm = prevLogIndex > 0 && prevLogIndex <= log.length ? log[prevLogIndex - 1].term : 0;
 
@@ -63,57 +63,7 @@ export class ReplicationManager {
         };
     }
 
-    // response from follower after append entries
-    handleAppendEntriesResponse(
-        nodeAddr: string,
-        response: AppendEntriesResponse,
-        log: LogEntry[]
-    ): boolean {
-        if (response.success) {
-            const matchIdx = response.matchIndex || 0;
-            this.matchIndex.set(nodeAddr, matchIdx);
-            this.nextIndex.set(nodeAddr, matchIdx + 1);
-            return true;
-        } else {
-            // decrement next index n retry (happened when log not consistent)
-            const currentNext = this.nextIndex.get(nodeAddr) || 1;
-            this.nextIndex.set(nodeAddr, Math.max(1, currentNext - 1));
-            return false;
-        }
-    }
-
-    // min 50%+1 ack
-    calculateCommitIndex(
-        currentCommitIndex: number,
-        lastLogIndex: number,
-        currentTerm: number,
-        log: LogEntry[],
-        clusterSize: number
-    ): number {
-        const minimumAck = Math.floor(clusterSize * 0.5) + 1;
-
-        for (let n = lastLogIndex; n > currentCommitIndex; n--) {
-            // just commit log from current term
-            if (log[n - 1].term !== currentTerm) {
-                continue;
-            }
-
-            let replicatedCount = 1; //leader
-
-            for (const matchIdx of this.matchIndex.values()) {
-                if (matchIdx >= n) {
-                    replicatedCount++;
-                }
-            }
-
-            if (replicatedCount >= minimumAck) {
-                return n;
-            }
-        }
-        return currentCommitIndex;
-    }
-
-    // request from leader, this called by follower
+    // receive the packet n response (follower)
     handleAppendEntriesRequest(
         request: AppendEntriesRequest,
         currentTerm: number,
@@ -155,6 +105,56 @@ export class ReplicationManager {
         response.matchIndex = request.prevLogIndex + request.entries.length;
 
         return { log: newLog, response };
+    }
+
+    //leader receive from follower (leader)
+    handleAppendEntriesResponse(
+        nodeAddr: string,
+        response: AppendEntriesResponse,
+        log: LogEntry[]
+    ): boolean {
+        if (response.success) {
+            const matchIdx = response.matchIndex || 0;
+            this.matchIndex.set(nodeAddr, matchIdx);
+            this.nextIndex.set(nodeAddr, matchIdx + 1);
+            return true;
+        } else {
+            // decrement next index n retry (happened when log not consistent)
+            const currentNext = this.getNextIndex(nodeAddr) || 1;
+            this.nextIndex.set(nodeAddr, Math.max(1, currentNext - 1));
+            return false;
+        }
+    }
+
+    // after send n receive, check if min 50%+1 ack
+    calculateCommitIndex(
+        currentCommitIndex: number,
+        lastLogIndex: number,
+        currentTerm: number,
+        log: LogEntry[],
+        clusterSize: number
+    ): number {
+        const minimumAck = Math.floor(clusterSize * 0.5) + 1;
+
+        for (let n = lastLogIndex; n > currentCommitIndex; n--) {
+            // just commit log from current term
+            if (log[n - 1].term !== currentTerm) {
+                continue;
+            }
+
+            let replicatedCount = 1; //leader
+
+            for (const matchIdx of this.matchIndex.values()) {
+                if (matchIdx >= n) {
+                    replicatedCount++;
+                }
+            }
+
+            if (replicatedCount >= minimumAck) {
+                return n;
+            }
+        }
+        return currentCommitIndex;
     }
 
     getMatchIndex(nodeAddr: string): number {
