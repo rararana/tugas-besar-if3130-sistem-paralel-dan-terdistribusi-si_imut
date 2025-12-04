@@ -1,0 +1,1 @@
+// The entry point for starting a Raft Server Node. It parses command-line arguments (IP, Port, Peers), initializes the RaftNode instance, and starts the RPC server listener.

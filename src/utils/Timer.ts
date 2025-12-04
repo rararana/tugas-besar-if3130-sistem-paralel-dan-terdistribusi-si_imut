@@ -1,0 +1,1 @@
+// Wraps setTimeout and setInterval to handle critical Raft timing mechanisms: the randomized Election Timeout and the fixed Heartbeat Interval.

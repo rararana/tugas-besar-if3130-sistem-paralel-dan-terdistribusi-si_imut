@@ -1,0 +1,1 @@
+// Manages the volatile state of the node regarding its role (Leader, Candidate, Follower) and current term information. It holds the "truth" about who the node thinks the leader is.

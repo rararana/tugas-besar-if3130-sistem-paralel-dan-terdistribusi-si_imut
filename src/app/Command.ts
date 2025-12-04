@@ -1,0 +1,1 @@
+// defines the data structures and interfaces for client commands. It ensures type safety for operations requesting state changes or data retrieval (e.g., interface Command { type: 'SET' | 'GET', key: string, value?: string }).

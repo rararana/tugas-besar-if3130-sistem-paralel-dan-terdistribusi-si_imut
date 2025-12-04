@@ -1,0 +1,1 @@
+// The central class orchestrating the Raft protocol. It initializes the node, manages the lifecycle, handles state transitions (Follower -> Candidate -> Leader), and coordinates the interaction between the RPC Handler, Log Manager, and State Machine.

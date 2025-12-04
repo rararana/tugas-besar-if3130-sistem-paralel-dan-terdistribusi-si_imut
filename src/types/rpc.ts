@@ -1,0 +1,1 @@
+// Defines strict interfaces for all Remote Procedure Call (RPC) messages, including RequestVoteArgs, RequestVoteReply, AppendEntriesArgs, and AppendEntriesReply. This ensures contract consistency between nodes.

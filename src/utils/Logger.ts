@@ -1,0 +1,1 @@
+// A centralized logging utility. It handles formatting and outputting system events to the terminal with timestamps and node context, satisfying the requirement for visible node actions.

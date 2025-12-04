@@ -1,0 +1,1 @@
+// The entry point for the Client application. It provides the user interface (CLI) to accept commands, sends requests to the cluster, and handles logic for redirection if the contacted node is not the Leader.

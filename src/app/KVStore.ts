@@ -1,0 +1,1 @@
+// implements the State Machine logic. This class maintains the in-memory data structure (dictionary/map) and executes committed commands (SET, GET, DEL, etc.) received from the Raft consensus layer.

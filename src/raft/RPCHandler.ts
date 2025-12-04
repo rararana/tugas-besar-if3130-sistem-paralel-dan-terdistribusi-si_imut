@@ -1,0 +1,1 @@
+// Acts as the controller for incoming network requests. It processes RequestVote and AppendEntries calls, validates terms, and generates the appropriate responses to be sent back to the caller.
