@@ -41,7 +41,7 @@ async function main() {
   console.clear();
   console.log("=== RAFT CLIENT STARTED ===");
   console.log(`Current Leader: ${addressToString(currentLeader)}`);
-  console.log("Type commands (ping, get, set, append, strln, del) \n");
+  console.log("Type a command (ping, get, set, append, strln, del). \n");
 
   while (true) {
     const input = await readConsoleInput();
