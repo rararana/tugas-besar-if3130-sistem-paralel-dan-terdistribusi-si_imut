@@ -1,1 +1,44 @@
-// defines the data structures and interfaces for client commands. It ensures type safety for operations requesting state changes or data retrieval (e.g., interface Command { type: 'SET' | 'GET', key: string, value?: string }).
+export interface Command {
+  operation: "PING" | "GET" | "SET" | "APPEND" | "DEL" | "STRLN";
+  key?: string;
+  value?: string;
+}
+
+export class CommandParser {
+  // Ubah string ke object Command
+  public static parse(input: string): Command | string {
+    let words = input.split(" ");
+
+    if (words[0] == "PING") {
+      if (words.length != 1) return "Invalid command";
+      return {
+        operation: "PING",
+      };
+    } else if (words[0] == "GET" || words[0] == "DEL" || words[0] == "STRLN") {
+      if (words.length != 2) return "Invalid command";
+      return {
+        operation: words[0],
+        key: words[1],
+      };
+    } else if (words[0] == "SET" || words[0] == "APPEND") {
+      if (words.length != 3) return "Invalid command";
+      return {
+        operation: words[0],
+        key: words[1],
+        value: words[2],
+      };
+    }
+
+    return "Invalid command";
+  }
+
+  // Ubah object Command ke string
+  public static toString(cmd: Command): string {
+    let str = cmd.operation.toLowerCase();
+    if (cmd.key) {
+      str += " " + cmd.key;
+      if (cmd.value) str += " " + cmd.value;
+    }
+    return str;
+  }
+}
