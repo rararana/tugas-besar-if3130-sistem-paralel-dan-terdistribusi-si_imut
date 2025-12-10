@@ -374,6 +374,7 @@ export class RaftNode {
 
         if (result.response.success) {
             this.log = result.log;
+            this.rpcHandler.updateLogReference(this.log);
 
             const currentCommit = this.rpcHandler.getCommitIndex();
             if (args.leaderCommit > currentCommit) {
@@ -401,6 +402,7 @@ export class RaftNode {
 
         // Append ke log lokal
         this.log = appendToLog(this.log, this.state.getTerm(), command);
+        this.rpcHandler.updateLogReference(this.log);
         const newEntry = this.log[this.log.length - 1];
 
         this.logAction(`Added command to log: index=${newEntry.index}, term=${newEntry.term}, cmd=${command}`);
@@ -558,6 +560,31 @@ export class RaftNode {
             commitIndex: this.rpcHandler.getCommitIndex(),
             lastApplied: this.lastApplied
         };
+    }
+
+    /**
+     * Initialize follower state after joining an existing cluster.
+     * Copies log/cluster list from leader and applies committed entries locally.
+     */
+    public bootstrapFromMembership(log: LogEntry[], clusterAddresses: Address[]): void {
+        this.log = [...log];
+        this.rpcHandler.updateLogReference(this.log);
+        this.clusterAddresses = [...clusterAddresses];
+
+        // align term with last log term if higher
+        const lastTerm = this.log.length > 0 ? this.log[this.log.length - 1].term : 0;
+        if (lastTerm > this.state.getTerm()) {
+            this.state.setTerm(lastTerm);
+        }
+
+        // commit everything we received and apply to KV store
+        this.rpcHandler.setCommitIndex(this.log.length);
+        this.lastApplied = 0;
+        this.applyCommittedEntries();
+
+        this.logAction(
+            `Bootstrapped from membership. Log length=${this.log.length}, clusterSize=${this.clusterAddresses.length}`
+        );
     }
 
     private logAction(message: string): void {

@@ -7,9 +7,12 @@ import {
   AppendEntriesArgs,
   ClientExecuteArgs,
 } from "./src/types/rpc";
-import { ApplyMembershipRequest } from "./src/raft/Membership";
+import {
+  ApplyMembershipRequest,
+  ApplyMembershipResponse,
+} from "./src/raft/Membership";
 
-function main() {
+async function main() {
   const args = process.argv.slice(2);
   if (args.length < 2) {
     console.error(
@@ -96,20 +99,69 @@ function main() {
     res.json(info);
   });
 
+  async function joinCluster(contact: Address, selfAddr: Address): Promise<void> {
+    let target = contact;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        const url = `http://${target.ip}:${target.port}/applyMembership`;
+        const response = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ nodeAddr: selfAddr }),
+        });
+
+        if (!response.ok) {
+          console.error(`[JOIN] HTTP error ${response.status} to ${url}`);
+          continue;
+        }
+
+        const reply = (await response.json()) as ApplyMembershipResponse;
+
+        if (reply.status === "redirected" && reply.leaderAddr) {
+          console.log(
+            `[JOIN] Redirected to leader ${addressToString(reply.leaderAddr)}`
+          );
+          target = reply.leaderAddr;
+          continue;
+        }
+
+        if (reply.status === "success" && reply.log && reply.clusterAddrList) {
+          raftNode.bootstrapFromMembership(reply.log, reply.clusterAddrList);
+          console.log(
+            `[JOIN] Joined cluster via ${addressToString(
+              target
+            )}. Cluster size: ${reply.clusterAddrList.length}`
+          );
+          return;
+        }
+
+        console.error(
+          `[JOIN] Failed: ${reply.message ?? "unknown error"} (status=${
+            reply.status
+          })`
+        );
+        return;
+      } catch (err) {
+        console.error(`[JOIN] Error contacting ${addressToString(target)}:`, err);
+      }
+    }
+    console.error("[JOIN] Exhausted join attempts");
+  }
+
   // Start Server
   app.listen(myPort, myIp, () => {
     console.log(`\n${'='.repeat(50)}`);
     console.log(`Raft Server started at ${addressToString(myAddress)}`);
     console.log(`${'='.repeat(50)}\n`);
 
+    raftNode.start();
+
     if (contactNode) {
       console.log(`Joining cluster via ${addressToString(contactNode)}...\n`);
-      // TODO: Implement joinCluster jika diperlukan
+      joinCluster(contactNode, myAddress);
     } else {
       console.log(`Starting as initial leader (first node)\n`);
     }
-
-    raftNode.start();
   });
 
   // Graceful shutdown

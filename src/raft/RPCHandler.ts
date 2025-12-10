@@ -134,4 +134,9 @@ export class RPCHandler {
     public setCommitIndex(index: number): void {
         this.commitIndex = index;
     }
+
+    // keep log reference in sync with RaftNode
+    public updateLogReference(log: LogEntry[]): void {
+        this.log = log;
+    }
 }

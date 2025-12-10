@@ -88,7 +88,7 @@ export class ReplicationManager {
         let newLog = [...log];
 
         // if there's conflicting entries, remove from prevLogIndex + 1 to back
-        if (request.prevLogIndex < newLog.length) {
+        if (request.entries.length > 0 && request.prevLogIndex < newLog.length) {
             newLog = newLog.slice(0, request.prevLogIndex);
         }
 
