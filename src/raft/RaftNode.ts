@@ -16,6 +16,12 @@ import {
     createHeartbeatTimer
 } from '../utils/Timer';
 
+// for log handling and replication
+import { ReplicationManager } from './Replication';
+import { MembershipManager, ApplyMembershipRequest, ApplyMembershipResponse } from './Membership';
+import { KVStore } from '../app/KVStore';
+import { CommandParser, Command } from '../app/Command';
+
 export class RaftNode {
     private static readonly HEARTBEAT_INTERVAL = 1000;
     private static readonly ELECTION_TIMEOUT_MIN = 2000;
@@ -30,12 +36,13 @@ export class RaftNode {
     private electionTimer: TimerHandle | null;
     private heartbeatTimer: TimerHandle | null;
 
-    private nextIndex: Map<string, number>;
-    private matchIndex: Map<string, number>;
-
     private lastApplied: number;
 
-    constructor(address: Address, clusterAddresses: Address[]) {
+    private replicationManager: ReplicationManager;
+    private membershipManager: MembershipManager;
+    private kvStore: KVStore;
+
+    constructor(address: Address, clusterAddresses: Address[], kvStore: KVStore) {
         this.address = address;
         this.state = new ConsensusState();
         this.log = [];
@@ -45,10 +52,11 @@ export class RaftNode {
         this.electionTimer = null;
         this.heartbeatTimer = null;
 
-        this.nextIndex = new Map();
-        this.matchIndex = new Map();
-
         this.lastApplied = 0;
+
+        this.replicationManager = new ReplicationManager();
+        this.membershipManager = new MembershipManager();
+        this.kvStore = kvStore;
 
         this.initializeAsFollower();
     }
@@ -121,13 +129,28 @@ export class RaftNode {
         }
     }
 
-    private sendRequestVote(peer: Address, args: RequestVoteArgs): void {
-        this.logAction(`Sending RequestVote to ${addressToString(peer)}`);
+    private async sendRequestVote(peer: Address, args: RequestVoteArgs): Promise<void> {
+        try {
+            const url = `http://${peer.ip}:${peer.port}/requestVote`;
+            const response = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(args)
+            });
+
+            if (response.ok) {
+                const reply: RequestVoteReply = await response.json();
+                this.handleRequestVoteReply(reply, peer);
+            }
+        } catch (error) {
+            this.logAction(`Failed to send RequestVote to ${addressToString(peer)}`);
+        }
     }
 
     public handleRequestVoteReply(reply: RequestVoteReply, from: Address): void {
         if (reply.term > this.state.getTerm()) {
             this.state.setTerm(reply.term);
+            this.state.convertToFollower(null);
             this.resetElectionTimer();
             return;
         }
@@ -169,8 +192,11 @@ export class RaftNode {
         this.startHeartbeat();
     }
 
+    // use ReplicationManager
     private initializeLeaderState(): void {
         const lastLogIndex = this.log.length;
+
+        this.replicationManager.resetAll(lastLogIndex);
 
         for (const peer of this.clusterAddresses) {
             if (addressEquals(peer, this.address)) {
@@ -178,8 +204,7 @@ export class RaftNode {
             }
 
             const key = addressToString(peer);
-            this.nextIndex.set(key, lastLogIndex + 1);
-            this.matchIndex.set(key, 0);
+            this.replicationManager.initializeNode(key, lastLogIndex);
         }
     }
 
@@ -212,42 +237,43 @@ export class RaftNode {
         }
     }
 
-    private sendAppendEntries(peer: Address): void {
+    // use ReplicationManager
+    private async sendAppendEntries(peer: Address): Promise<void> {
         const peerKey = addressToString(peer);
-        const nextIdx = this.nextIndex.get(peerKey) || 1;
 
-        let prevLogIndex = nextIdx - 1;
-        let prevLogTerm = 0;
+        const args = this.replicationManager.createAppendEntriesRequest(
+            peerKey,
+            this.state.getTerm(),
+            this.address,
+            this.log,
+            this.rpcHandler.getCommitIndex()
+        );
 
-        if (prevLogIndex > 0 && prevLogIndex <= this.log.length) {
-            prevLogTerm = this.log[prevLogIndex - 1].term;
-        }
+        try {
+            const url = `http://${peer.ip}:${peer.port}/appendEntries`;
+            const response = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(args)
+            });
 
-        const entries: LogEntry[] = [];
-        if (nextIdx <= this.log.length) {
-            for (let i = nextIdx - 1; i < this.log.length; i++) {
-                entries.push(this.log[i]);
+            if (response.ok) {
+                const reply: AppendEntriesReply = await response.json();
+                this.handleAppendEntriesReply(reply, peer);
             }
+        } catch (error) {
+            // network errors
         }
-
-        const args: AppendEntriesArgs = {
-            term: this.state.getTerm(),
-            leaderId: this.address,
-            prevLogIndex,
-            prevLogTerm,
-            entries,
-            leaderCommit: this.rpcHandler.getCommitIndex()
-        };
-
-        this.logAction(`Sending AppendEntries to ${addressToString(peer)}`);
     }
 
+    // use ReplicationManager
     public handleAppendEntriesReply(
         reply: AppendEntriesReply,
         from: Address
     ): void {
         if (reply.term > this.state.getTerm()) {
             this.state.setTerm(reply.term);
+            this.state.convertToFollower(null);
             this.resetElectionTimer();
             return;
         }
@@ -258,47 +284,59 @@ export class RaftNode {
 
         const peerKey = addressToString(from);
 
-        if (reply.success) {
-            if (reply.matchIndex !== undefined) {
-                this.matchIndex.set(peerKey, reply.matchIndex);
-                this.nextIndex.set(peerKey, reply.matchIndex + 1);
-            }
+        const shouldUpdateCommit = this.replicationManager.handleAppendEntriesResponse(
+            peerKey,
+            reply,
+            this.log
+        );
 
+        if (shouldUpdateCommit) {
+            this.logAction(`${peerKey} replicated up to ${reply.matchIndex}`);
             this.updateCommitIndex();
         } else {
-            const currentNext = this.nextIndex.get(peerKey) || 1;
-            this.nextIndex.set(peerKey, Math.max(1, currentNext - 1));
+            const nextIdx = this.replicationManager.getNextIndex(peerKey);
+            this.logAction(`${peerKey} rejected, retrying with nextIndex=${nextIdx}`);
+            this.sendAppendEntries(from);
         }
     }
 
+    // use ReplicationManager
     private updateCommitIndex(): void {
         const currentCommit = this.rpcHandler.getCommitIndex();
 
-        for (let n = currentCommit + 1; n <= this.log.length; n++) {
-            if (this.log[n - 1].term !== this.state.getTerm()) {
-                continue;
-            }
+        const newCommitIndex = this.replicationManager.calculateCommitIndex(
+            currentCommit,
+            this.log.length,
+            this.state.getTerm(),
+            this.log,
+            this.clusterAddresses.length
+        );
 
-            let replicationCount = 1;
+        if (newCommitIndex > currentCommit) {
+            this.rpcHandler.setCommitIndex(newCommitIndex);
+            this.logAction(`Updated commitIndex: ${currentCommit} -> ${newCommitIndex}`);
 
-            for (const peer of this.clusterAddresses) {
-                if (addressEquals(peer, this.address)) {
-                    continue;
-                }
+            this.applyCommittedEntries();
+        }
+    }
 
-                const peerKey = addressToString(peer);
-                const matchIdx = this.matchIndex.get(peerKey) || 0;
+    // apply committed entries to KVStore
+    private applyCommittedEntries(): void {
+        const commitIndex = this.rpcHandler.getCommitIndex();
 
-                if (matchIdx >= n) {
-                    replicationCount++;
-                }
-            }
+        while (this.lastApplied < commitIndex) {
+            this.lastApplied++;
+            const entry = this.log[this.lastApplied - 1];
 
-            const majority = Math.floor(this.clusterAddresses.length / 2) + 1;
+            this.logAction(`Applying entry ${entry.index}: ${entry.command}`);
 
-            if (replicationCount >= majority) {
-                this.rpcHandler.setCommitIndex(n);
-                this.logAction(`Updated commitIndex to ${n}`);
+            // Parse command dan execute ke KVStore
+            const cmd = CommandParser.parse(entry.command);
+            if (typeof cmd === 'string') {
+                this.logAction(`Failed to parse command: ${cmd}`);
+            } else {
+                const result = this.kvStore.execute(cmd);
+                this.logAction(`Executed: ${entry.command} -> ${result}`);
             }
         }
     }
@@ -317,18 +355,40 @@ export class RaftNode {
         return reply;
     }
 
+    // use ReplicationManager
     public appendEntries(args: AppendEntriesArgs): AppendEntriesReply {
         this.logAction(
-            `Received AppendEntries from ${addressToString(args.leaderId)} for term ${args.term}`
+            `Received AppendEntries from ${addressToString(args.leaderId)} for term ${args.term} (prevLogIndex=${args.prevLogIndex}, entries=${args.entries.length})`
         );
 
-        const reply = this.rpcHandler.handleAppendEntries(args);
+        if (args.term >= this.state.getTerm()) {
+            this.state.setTerm(args.term);
+            this.state.convertToFollower(args.leaderId);
+        }
 
-        if (reply.success) {
+        const result = this.replicationManager.handleAppendEntriesRequest(
+            args,
+            this.state.getTerm(),
+            this.log
+        );
+
+        if (result.response.success) {
+            this.log = result.log;
+
+            const currentCommit = this.rpcHandler.getCommitIndex();
+            if (args.leaderCommit > currentCommit) {
+                const newCommit = Math.min(args.leaderCommit, this.log.length);
+                this.rpcHandler.setCommitIndex(newCommit);
+                this.logAction(`Updated commitIndex from leader: ${newCommit}`);
+
+                // Apply committed entries
+                this.applyCommittedEntries();
+            }
+
             this.resetElectionTimer();
         }
 
-        return reply;
+        return result.response;
     }
 
     public execute(command: string): ClientExecuteReply {
@@ -339,15 +399,29 @@ export class RaftNode {
             };
         }
 
-        const newLog = appendToLog(this.log, this.state.getTerm(), command);
-        this.log = newLog;
+        // Append ke log lokal
+        this.log = appendToLog(this.log, this.state.getTerm(), command);
+        const newEntry = this.log[this.log.length - 1];
 
-        this.logAction(`Added command to log: ${command}`);
+        this.logAction(`Added command to log: index=${newEntry.index}, term=${newEntry.term}, cmd=${command}`);
+
+        // Trigger replication ke semua follower
+        this.replicateToFollowers();
 
         return {
             success: true,
             result: 'OK'
         };
+    }
+
+    // trigger replication
+    private async replicateToFollowers(): Promise<void> {
+        for (const peer of this.clusterAddresses) {
+            if (addressEquals(peer, this.address)) {
+                continue;
+            }
+            this.sendAppendEntries(peer);
+        }
     }
 
     public requestLog(): RequestLogReply {
@@ -365,6 +439,89 @@ export class RaftNode {
         };
     }
 
+    // Membership Change Methods
+    public applyMembership(request: ApplyMembershipRequest): ApplyMembershipResponse {
+        this.logAction(
+            `Received apply membership from ${addressToString(request.nodeAddr)}`
+        );
+
+        const response = this.membershipManager.handleApplyMembership(
+            request,
+            this.state.isLeader(),
+            this.state.getLeaderId(),
+            this.log,
+            this.clusterAddresses
+        );
+
+        if (response.status === 'success') {
+            this.clusterAddresses = response.clusterAddrList!;
+
+            const nodeKey = addressToString(request.nodeAddr);
+            this.replicationManager.initializeNode(nodeKey, this.log.length);
+
+            this.logAction(
+                `Node ${nodeKey} added to cluster. Total nodes: ${this.clusterAddresses.length}`
+            );
+
+            this.sendAppendEntries(request.nodeAddr);
+        }
+
+        return response;
+    }
+
+    public addMember(nodeAddr: Address): { success: boolean; message: string } {
+        if (!this.state.isLeader()) {
+            return {
+                success: false,
+                message: `Not leader. Leader is ${addressToString(this.state.getLeaderId()!)}`
+            };
+        }
+
+        const result = this.membershipManager.addMember(
+            nodeAddr,
+            this.clusterAddresses
+        );
+
+        if (result.success) {
+            this.clusterAddresses = result.clusterList;
+
+            const nodeKey = addressToString(nodeAddr);
+            this.replicationManager.initializeNode(nodeKey, this.log.length);
+
+            this.logAction(result.message);
+        }
+
+        return result;
+    }
+
+    public removeMember(nodeAddr: Address): { success: boolean; message: string } {
+        if (!this.state.isLeader()) {
+            return {
+                success: false,
+                message: `Not leader. Leader is ${addressToString(this.state.getLeaderId()!)}`
+            };
+        }
+
+        if (addressEquals(nodeAddr, this.address)) {
+            return {
+                success: false,
+                message: 'Cannot remove self from cluster'
+            };
+        }
+
+        const result = this.membershipManager.removeMember(
+            nodeAddr,
+            this.clusterAddresses
+        );
+
+        if (result.success) {
+            this.clusterAddresses = result.clusterList;
+            this.logAction(result.message);
+        }
+
+        return result;
+    }
+
     public getRole(): NodeRole {
         return this.state.getRole();
     }
@@ -379,6 +536,28 @@ export class RaftNode {
 
     public getLog(): LogEntry[] {
         return [...this.log];
+    }
+
+    public getClusterInfo(): {
+        nodeAddress: string;
+        role: NodeRole;
+        term: number;
+        clusterSize: number;
+        clusterAddresses: string[];
+        logLength: number;
+        commitIndex: number;
+        lastApplied: number;
+    } {
+        return {
+            nodeAddress: addressToString(this.address),
+            role: this.state.getRole(),
+            term: this.state.getTerm(),
+            clusterSize: this.clusterAddresses.length,
+            clusterAddresses: this.clusterAddresses.map(addressToString),
+            logLength: this.log.length,
+            commitIndex: this.rpcHandler.getCommitIndex(),
+            lastApplied: this.lastApplied
+        };
     }
 
     private logAction(message: string): void {
