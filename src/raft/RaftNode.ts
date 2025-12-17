@@ -400,19 +400,36 @@ export class RaftNode {
             };
         }
 
-        // Append ke log lokal
+        const parsed = CommandParser.parse(command);
+        if (typeof parsed === 'string') {
+            return {
+                success: true,
+                result: parsed  
+            };
+        }
+
+        if (parsed.operation === 'GET' || parsed.operation === 'STRLN' || parsed.operation === 'PING') {
+            const result = this.kvStore.execute(parsed);
+            return {
+                success: true,
+                result: String(result)
+            };
+        }
+
+        // Write commands (SET, DEL, APPEND) - append to log first
         this.log = appendToLog(this.log, this.state.getTerm(), command);
         this.rpcHandler.updateLogReference(this.log);
         const newEntry = this.log[this.log.length - 1];
 
         this.logAction(`Added command to log: index=${newEntry.index}, term=${newEntry.term}, cmd=${command}`);
 
-        // Trigger replication ke semua follower
         this.replicateToFollowers();
+
+        const result = this.kvStore.execute(parsed);
 
         return {
             success: true,
-            result: 'OK'
+            result: String(result)
         };
     }
 
