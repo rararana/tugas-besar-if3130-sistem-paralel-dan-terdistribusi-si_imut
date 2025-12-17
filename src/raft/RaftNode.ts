@@ -26,6 +26,8 @@ export class RaftNode {
     private static readonly HEARTBEAT_INTERVAL = 1000;
     private static readonly ELECTION_TIMEOUT_MIN = 2000;
     private static readonly ELECTION_TIMEOUT_MAX = 4000;
+    private static readonly FOLLOWER_INACTIVITY_TIMEOUT =
+        RaftNode.HEARTBEAT_INTERVAL * 5;
 
     private address: Address;
     private state: ConsensusState;
@@ -41,6 +43,7 @@ export class RaftNode {
     private replicationManager: ReplicationManager;
     private membershipManager: MembershipManager;
     private kvStore: KVStore;
+    private isShuttingDown: boolean;
 
     constructor(address: Address, clusterAddresses: Address[], kvStore: KVStore) {
         this.address = address;
@@ -57,6 +60,7 @@ export class RaftNode {
         this.replicationManager = new ReplicationManager();
         this.membershipManager = new MembershipManager();
         this.kvStore = kvStore;
+        this.isShuttingDown = false;
 
         this.initializeAsFollower();
     }
@@ -245,6 +249,15 @@ export class RaftNode {
 
             this.sendAppendEntries(peer);
         }
+
+        const unresponsive = this.replicationManager.getUnresponsiveFollowers(
+            RaftNode.FOLLOWER_INACTIVITY_TIMEOUT
+        );
+        for (const nodeStr of unresponsive) {
+            this.logAction(`Follower ${nodeStr} is unresponsive. Removing from cluster.`);
+            const [ip, port] = nodeStr.split(':');
+            this.removeMember({ ip, port: Number(port) });
+        }
     }
 
     // use ReplicationManager
@@ -352,6 +365,13 @@ export class RaftNode {
     }
 
     public requestVote(args: RequestVoteArgs): RequestVoteReply {
+        if (this.isShuttingDown) {
+            return {
+                term: this.state.getTerm(),
+                voteGranted: false
+            };
+        }
+
         this.logAction(
             `Received RequestVote from ${addressToString(args.candidateId)} for term ${args.term}`
         );
@@ -368,6 +388,14 @@ export class RaftNode {
 
     // use ReplicationManager
     public appendEntries(args: AppendEntriesArgs): AppendEntriesReply {
+        if (this.isShuttingDown) {
+            return {
+                term: this.state.getTerm(),
+                success: false,
+                matchIndex: 0
+            };
+        }
+
         this.logAction(
             `Received AppendEntries from ${addressToString(args.leaderId)} for term ${args.term} (prevLogIndex=${args.prevLogIndex}, entries=${args.entries.length})`
         );
@@ -568,7 +596,8 @@ export class RaftNode {
 
         if (result.success) {
             this.clusterAddresses = result.clusterList;
-            this.logAction(result.message);
+            // Clean up the node's state from replication tracking
+            this.replicationManager.removeNode(addressToString(nodeAddr));
         }
 
         return result;
@@ -647,6 +676,7 @@ export class RaftNode {
     }
 
     public shutdown(): void {
+        this.isShuttingDown = true;
         if (this.electionTimer) {
             this.electionTimer.clear();
         }

@@ -21,22 +21,26 @@ export interface AppendEntriesRequest {
 export class ReplicationManager {
     private nextIndex: Map<string, number>; // next last index must send, map -> the node
     private matchIndex: Map<string, number>; //last index already confirm success
+    private lastContact: Map<string, number>; // timestamp of last successful contact
 
     constructor() {
         this.nextIndex = new Map();
         this.matchIndex = new Map();
+        this.lastContact = new Map();
     }
 
     //  if new leader or new node join
     initializeNode(nodeAddr: string, lastLogIndex: number): void {
         this.nextIndex.set(nodeAddr, lastLogIndex + 1); // assumption: follower up to date
         this.matchIndex.set(nodeAddr, 0);
+        this.lastContact.set(nodeAddr, Date.now()); // Initialize contact time
     }
 
     // when new node become a leader
     resetAll(lastLogIndex: number): void {
         this.nextIndex.clear();
         this.matchIndex.clear();
+        this.lastContact.clear();
     }
 
     // request for the follower, leader send (leader)
@@ -117,6 +121,7 @@ export class ReplicationManager {
             const matchIdx = response.matchIndex || 0;
             this.matchIndex.set(nodeAddr, matchIdx);
             this.nextIndex.set(nodeAddr, matchIdx + 1);
+            this.lastContact.set(nodeAddr, Date.now()); // Update contact time on success
             return true;
         } else {
             // decrement next index n retry (happened when log not consistent)
@@ -157,6 +162,23 @@ export class ReplicationManager {
             }
         }
         return currentCommitIndex;
+    }
+
+    getUnresponsiveFollowers(timeout: number): string[] {
+        const now = Date.now();
+        const unresponsive: string[] = [];
+        for (const [nodeAddr, lastContactTime] of this.lastContact.entries()) {
+            if (now - lastContactTime > timeout) {
+                unresponsive.push(nodeAddr);
+            }
+        }
+        return unresponsive;
+    }
+
+    removeNode(nodeAddr: string): void {
+        this.nextIndex.delete(nodeAddr);
+        this.matchIndex.delete(nodeAddr);
+        this.lastContact.delete(nodeAddr);
     }
 
     getMatchIndex(nodeAddr: string): number {
