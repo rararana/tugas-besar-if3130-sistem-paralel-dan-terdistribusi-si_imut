@@ -132,9 +132,11 @@ export class ReplicationManager {
         lastLogIndex: number,
         currentTerm: number,
         log: LogEntry[],
-        clusterSize: number
+        peerCount: number  // number of peers (not including self)
     ): number {
-        const minimumAck = Math.floor(clusterSize * 0.5) + 1;
+        // Total nodes = peers + self (leader)
+        const totalNodes = peerCount + 1;
+        const minimumAck = Math.floor(totalNodes / 2) + 1;
 
         for (let n = lastLogIndex; n > currentCommitIndex; n--) {
             // just commit log from current term

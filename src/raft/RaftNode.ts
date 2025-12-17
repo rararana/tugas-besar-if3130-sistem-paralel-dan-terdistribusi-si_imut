@@ -25,7 +25,7 @@ import { CommandParser, Command } from '../app/Command';
 export class RaftNode {
     private static readonly HEARTBEAT_INTERVAL = 1000;
     private static readonly ELECTION_TIMEOUT_MIN = 2000;
-    private static readonly ELECTION_TIMEOUT_MAX = 3000;
+    private static readonly ELECTION_TIMEOUT_MAX = 4000;
 
     private address: Address;
     private state: ConsensusState;
@@ -104,9 +104,18 @@ export class RaftNode {
 
         this.resetElectionTimer();
 
+        // clusterAddresses only has peers, add 1 for self
+        const totalNodes = this.clusterAddresses.length + 1;
+        
+        // For single-node cluster, become leader immediately
+        if (totalNodes === 1) {
+            this.becomeLeader();
+            return;
+        }
+
         this.requestVotesFromPeers();
 
-        if (this.state.hasReceivedMajority(this.clusterAddresses.length)) {
+        if (this.state.hasReceivedMajority(totalNodes)) {
             this.becomeLeader();
         }
     }
@@ -165,11 +174,12 @@ export class RaftNode {
 
         if (reply.voteGranted) {
             this.state.addVote(from);
+            const totalNodes = this.clusterAddresses.length + 1;
             this.logAction(
-                `Received vote from ${addressToString(from)} (${this.state.getVoteCount()}/${this.clusterAddresses.length})`
+                `Received vote from ${addressToString(from)} (${this.state.getVoteCount()}/${totalNodes})`
             );
 
-            if (this.state.hasReceivedMajority(this.clusterAddresses.length)) {
+            if (this.state.hasReceivedMajority(totalNodes)) {
                 this.becomeLeader();
             }
         }
@@ -348,6 +358,7 @@ export class RaftNode {
 
         const reply = this.rpcHandler.handleRequestVote(args);
 
+        // Only reset election timer if we granted the vote
         if (reply.voteGranted) {
             this.resetElectionTimer();
         }
@@ -473,16 +484,38 @@ export class RaftNode {
         );
 
         if (response.status === 'success') {
-            this.clusterAddresses = response.clusterAddrList!;
-
+            // Check if node already exists in our cluster list
             const nodeKey = addressToString(request.nodeAddr);
-            this.replicationManager.initializeNode(nodeKey, this.log.length);
-
-            this.logAction(
-                `Node ${nodeKey} added to cluster. Total nodes: ${this.clusterAddresses.length}`
+            const nodeExists = this.clusterAddresses.some(addr => 
+                addressEquals(addr, request.nodeAddr)
             );
 
+            if (!nodeExists) {
+                // New node - add to cluster addresses
+                this.clusterAddresses = response.clusterAddrList!;
+                this.logAction(
+                    `Node ${nodeKey} added to cluster. Total nodes: ${this.clusterAddresses.length + 1}`
+                );
+            } else {
+                // Rejoining node - keep existing cluster addresses
+                this.logAction(
+                    `Node ${nodeKey} rejoining cluster. Total nodes: ${this.clusterAddresses.length + 1}`
+                );
+            }
+
+            // Initialize/reinitialize replication state for the (re)joining node
+            this.replicationManager.initializeNode(nodeKey, this.log.length);
+
+            // Immediately send heartbeat with updated cluster info to (re)joining node
             this.sendAppendEntries(request.nodeAddr);
+            
+            // Also reinitialize existing nodes with updated cluster info
+            for (const peer of this.clusterAddresses) {
+                if (!addressEquals(peer, this.address) && !addressEquals(peer, request.nodeAddr)) {
+                    const peerKey = addressToString(peer);
+                    this.replicationManager.initializeNode(peerKey, this.log.length);
+                }
+            }
         }
 
         return response;

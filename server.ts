@@ -11,27 +11,90 @@ import {
   ApplyMembershipRequest,
   ApplyMembershipResponse,
 } from "./src/raft/Membership";
+import * as fs from "fs";
+import * as path from "path";
+
+// Load cluster configuration from file
+function loadClusterConfig(configPath: string): Address[] {
+  try {
+    const configFile = fs.readFileSync(configPath, 'utf-8');
+    const config = JSON.parse(configFile);
+    return config.nodes.map((node: any) => createAddress(node.ip, node.port));
+  } catch (error) {
+    console.error(`Failed to load cluster config from ${configPath}:`, error);
+    return [];
+  }
+}
 
 async function main() {
   const args = process.argv.slice(2);
   if (args.length < 2) {
-    console.error(
-      "Usage: ts-node server.ts <IP> <PORT> [CONTACT_IP] [CONTACT_PORT]"
-    );
+    console.error("Usage:");
+    console.error("  Mode 1 (Predefined cluster - hardcoded):");
+    console.error("    ts-node server.ts <IP> <PORT> --cluster");
+    console.error("  Mode 2 (Predefined cluster - from file):");
+    console.error("    ts-node server.ts <IP> <PORT> --config cluster.json");
+    console.error("  Mode 3 (Dynamic join):");
+    console.error("    ts-node server.ts <IP> <PORT> [CONTACT_IP] [CONTACT_PORT]");
     process.exit(1);
   }
 
   const myIp = args[0];
   const myPort = parseInt(args[1], 10);
   const myAddress: Address = createAddress(myIp, myPort);
-  const clusterAddresses: Address[] = [myAddress];
-
+  
+  // PRE-DEFINED CLUSTER MEMBERSHIP (hardcoded)
+  // Uncomment dan sesuaikan dengan cluster Anda
+  const PREDEFINED_CLUSTER = [
+    createAddress("127.0.0.1", 5001),
+    createAddress("127.0.0.1", 5002),
+    createAddress("127.0.0.1", 5003),
+  ];
+  
+  let clusterAddresses: Address[] = [];
   let contactNode: Address | null = null;
-  if (args.length >= 4) {
+  let useStaticMembership = false;  // Flag untuk mode cluster static
+
+  // Mode 1: Use predefined cluster (--cluster flag, hardcoded)
+  if (args.length >= 3 && args[2] === "--cluster") {
+    // Get all peers from predefined cluster (exclude self)
+    clusterAddresses = PREDEFINED_CLUSTER.filter(
+      addr => !(addr.ip === myIp && addr.port === myPort)
+    );
+    
+    useStaticMembership = true;  // Static membership mode
+    
+    console.log(`[CLUSTER] Using predefined cluster with ${PREDEFINED_CLUSTER.length} total nodes`);
+    console.log(`[CLUSTER] My peers: ${clusterAddresses.map(addressToString).join(", ")}`);
+  }
+  // Mode 2: Load from config file (--config <file>)
+  else if (args.length >= 4 && args[2] === "--config") {
+    const configPath = args[3];
+    const fullCluster = loadClusterConfig(configPath);
+    
+    if (fullCluster.length === 0) {
+      console.error(`Failed to load cluster config from ${configPath}`);
+      process.exit(1);
+    }
+    
+    // Get all peers (exclude self)
+    clusterAddresses = fullCluster.filter(
+      addr => !(addr.ip === myIp && addr.port === myPort)
+    );
+    
+    useStaticMembership = true;  // Static membership mode
+    
+    console.log(`[CONFIG] Loaded cluster config from ${configPath}`);
+    console.log(`[CONFIG] Total nodes: ${fullCluster.length}, My peers: ${clusterAddresses.length}`);
+  }
+  // Mode 3: Dynamic join (original behavior)
+  else if (args.length >= 4) {
     const contactIp = args[2];
     const contactPort = parseInt(args[3], 10);
     contactNode = createAddress(contactIp, contactPort);
     clusterAddresses.push(contactNode);
+    
+    console.log(`[DYNAMIC] Joining cluster via ${addressToString(contactNode)}`);
   }
 
   // Create KVStore instance
@@ -156,10 +219,21 @@ async function main() {
 
     raftNode.start();
 
-    if (contactNode) {
+    // Static membership mode (--cluster or --config):
+    // All nodes already know the full cluster membership
+    // No need to join via applyMembership
+    if (useStaticMembership) {
+      console.log(`[STATIC] Starting with known cluster membership (${clusterAddresses.length + 1} nodes)\n`);
+      // Nodes will discover leader through election/heartbeat
+    }
+    // Dynamic join mode:
+    // Node needs to contact existing cluster to join
+    else if (contactNode) {
       console.log(`Joining cluster via ${addressToString(contactNode)}...\n`);
       joinCluster(contactNode, myAddress);
-    } else {
+    }
+    // Bootstrap mode (first node)
+    else {
       console.log(`Starting as initial leader (first node)\n`);
     }
   });

@@ -109,6 +109,7 @@ export class ConsensusState {
     }
 
     public hasReceivedMajority(clusterSize: number): boolean {
+        // clusterSize should be total nodes including self
         const majority = Math.floor(clusterSize / 2) + 1;
         return this.votesReceived.size >= majority;
     }

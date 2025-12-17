@@ -19,12 +19,15 @@ export class RPCHandler {
     }
 
     public handleRequestVote(args: RequestVoteArgs): RequestVoteReply {
-        const currentTerm = this.state.getTerm();
+        let currentTerm = this.state.getTerm();
 
+        // Update term if candidate has higher term
         if (args.term > currentTerm) {
             this.state.setTerm(args.term);
+            currentTerm = this.state.getTerm();  // Update local variable
         }
 
+        // Reject if candidate term is lower
         if (args.term < currentTerm) {
             return {
                 term: currentTerm,
@@ -50,12 +53,15 @@ export class RPCHandler {
     }
 
     public handleAppendEntries(args: AppendEntriesArgs): AppendEntriesReply {
-        const currentTerm = this.state.getTerm();
+        let currentTerm = this.state.getTerm();
 
+        // Update term if leader has higher term
         if (args.term > currentTerm) {
             this.state.setTerm(args.term);
+            currentTerm = this.state.getTerm();  // Update local variable
         }
 
+        // Reject if leader term is lower
         if (args.term < currentTerm) {
             return {
                 term: currentTerm,
@@ -63,6 +69,7 @@ export class RPCHandler {
             };
         }
 
+        // Valid leader - convert to follower and reset election timer
         this.state.convertToFollower(args.leaderId);
 
         const logConsistent = isLogConsistent(

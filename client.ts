@@ -88,7 +88,7 @@ async function sendRemoveMemberRPC(
   return await response.json();
 }
 
-let currentLeader: Address = { ip: "127.0.0.1", port: 5001 };
+let currentLeader: Address;
 
 function printHelp() {
   console.log("\nAvailable Commands:");
@@ -190,11 +190,29 @@ async function handleSpecialCommand(input: string): Promise<boolean> {
 }
 
 async function main() {
+  // Parse command line arguments
+  const args = process.argv.slice(2);
+  if (args.length < 2) {
+    console.error("Usage: ts-node client.ts <IP> <PORT>");
+    console.error("Example: ts-node client.ts 127.0.0.1 5001");
+    process.exit(1);
+  }
+
+  const serverIp = args[0];
+  const serverPort = parseInt(args[1], 10);
+  
+  if (isNaN(serverPort)) {
+    console.error("Error: PORT must be a number");
+    process.exit(1);
+  }
+
+  currentLeader = { ip: serverIp, port: serverPort };
+
   console.clear();
   console.log("=".repeat(60));
   console.log("RAFT CLIENT STARTED");
   console.log("=".repeat(60));
-  console.log(`Current Leader: ${addressToString(currentLeader)}`);
+  console.log(`Connecting to: ${addressToString(currentLeader)}`);
   console.log(`\nType HELP for available commands, or EXIT to quit.\n`);
 
   while (true) {

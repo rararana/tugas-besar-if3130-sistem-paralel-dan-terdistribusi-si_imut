@@ -37,17 +37,22 @@ export class MembershipManager {
             };
         }
 
+        // Check if node already exists
         const nodeExists = clusterAddrList.some(addr => addr.ip === request.nodeAddr.ip && addr.port === request.nodeAddr.port);
+        
+        let newClusterList: Address[];
+        
         if (nodeExists) {
-            return {
-                status: 'failed',
-                message: 'Node already in cluster'
-            };
+            // Node is rejoining - allow it and send current state
+            console.log(`[MEMBERSHIP] Node ${request.nodeAddr.ip}:${request.nodeAddr.port} is rejoining cluster`);
+            newClusterList = clusterAddrList;  // Keep existing cluster list
+        } else {
+            // New node joining
+            console.log(`[MEMBERSHIP] New node ${request.nodeAddr.ip}:${request.nodeAddr.port} joining cluster`);
+            newClusterList = [...clusterAddrList, request.nodeAddr];
         }
-        // Add node
-        const newClusterList = [...clusterAddrList, request.nodeAddr];
 
-        // send full log n cluster list to new node 
+        // Send full log and cluster list to (re)joining node 
         return {
             status: 'success',
             leaderAddr,
