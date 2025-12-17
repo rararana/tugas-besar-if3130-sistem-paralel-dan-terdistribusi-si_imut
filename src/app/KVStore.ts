@@ -28,6 +28,7 @@ export class KVStore {
         break;
       case "APPEND":
         if (cmd.key && cmd.value) return this.append(cmd.key, cmd.value);
+        break;
       default:
         return "Unknown command";
     }
