@@ -201,6 +201,23 @@ export class ReplicationManager {
     return currentCommitIndex;
   }
 
+  getUnresponsiveFollowers(timeout: number): string[] {
+    const now = Date.now();
+    const unresponsive: string[] = [];
+    for (const [nodeAddr, lastContactTime] of this.lastContact.entries()) {
+        if (now - lastContactTime > timeout) {
+            unresponsive.push(nodeAddr);
+        }
+    }
+    return unresponsive;
+  }
+
+  removeNode(nodeAddr: string): void {
+      this.nextIndex.delete(nodeAddr);
+      this.matchIndex.delete(nodeAddr);
+      this.lastContact.delete(nodeAddr);
+  }
+
   getMatchIndex(nodeAddr: string): number {
     return this.matchIndex.get(nodeAddr) || 0;
   }

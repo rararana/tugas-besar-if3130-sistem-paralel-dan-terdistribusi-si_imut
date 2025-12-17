@@ -44,11 +44,10 @@ export class RaftNode {
   private heartbeatTimer: TimerHandle | null;
 
   private lastApplied: number;
-
-    private replicationManager: ReplicationManager;
-    private membershipManager: MembershipManager;
-    private kvStore: KVStore;
-    private isShuttingDown: boolean;
+  private replicationManager: ReplicationManager;
+  private membershipManager: MembershipManager;
+  private kvStore: KVStore;
+  private isShuttingDown: boolean;
 
   constructor(address: Address, clusterAddresses: Address[], kvStore: KVStore) {
     this.address = address;
@@ -256,19 +255,18 @@ export class RaftNode {
       if (addressEquals(peer, this.address)) {
         continue;
       }
-
-            this.sendAppendEntries(peer);
-        }
-
-        const unresponsive = this.replicationManager.getUnresponsiveFollowers(
-            RaftNode.FOLLOWER_INACTIVITY_TIMEOUT
-        );
-        for (const nodeStr of unresponsive) {
-            this.logAction(`Follower ${nodeStr} is unresponsive. Removing from cluster.`);
-            const [ip, port] = nodeStr.split(':');
-            this.removeMember({ ip, port: Number(port) });
-        }
+      this.sendAppendEntries(peer);
     }
+
+    const unresponsive = this.replicationManager.getUnresponsiveFollowers(
+        RaftNode.FOLLOWER_INACTIVITY_TIMEOUT
+    );
+    for (const nodeStr of unresponsive) {
+        this.logAction(`Follower ${nodeStr} is unresponsive. Removing from cluster.`);
+        const [ip, port] = nodeStr.split(':');
+        this.removeMember({ ip, port: Number(port) });
+    }
+  }
 
   // use ReplicationManager
   private async sendAppendEntries(peer: Address): Promise<void> {
@@ -704,7 +702,7 @@ export class RaftNode {
 
     if (result.success) {
       this.clusterAddresses = result.clusterList;
-            // Clean up the node's state from replication tracking
+      // Clean up the node's state from replication tracking
       this.replicationManager.removeNode(addressToString(nodeAddr));
     }
 
