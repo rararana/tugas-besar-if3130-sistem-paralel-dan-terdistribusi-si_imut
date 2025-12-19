@@ -28,11 +28,11 @@ import { KVStore } from "../app/KVStore";
 import { CommandParser, Command } from "../app/Command";
 
 export class RaftNode {
-    private static readonly HEARTBEAT_INTERVAL = 1000;
-    private static readonly ELECTION_TIMEOUT_MIN = 2000;
-    private static readonly ELECTION_TIMEOUT_MAX = 4000;
-    private static readonly FOLLOWER_INACTIVITY_TIMEOUT =
-        RaftNode.HEARTBEAT_INTERVAL * 5;
+  private static readonly HEARTBEAT_INTERVAL = 1000;
+  private static readonly ELECTION_TIMEOUT_MIN = 2000;
+  private static readonly ELECTION_TIMEOUT_MAX = 4000;
+  private static readonly FOLLOWER_INACTIVITY_TIMEOUT =
+    RaftNode.HEARTBEAT_INTERVAL * 5;
 
   private address: Address;
   private state: ConsensusState;
@@ -61,10 +61,10 @@ export class RaftNode {
 
     this.lastApplied = 0;
 
-        this.replicationManager = new ReplicationManager();
-        this.membershipManager = new MembershipManager();
-        this.kvStore = kvStore;
-        this.isShuttingDown = false;
+    this.replicationManager = new ReplicationManager();
+    this.membershipManager = new MembershipManager();
+    this.kvStore = kvStore;
+    this.isShuttingDown = false;
 
     this.initializeAsFollower();
   }
@@ -259,12 +259,12 @@ export class RaftNode {
     }
 
     const unresponsive = this.replicationManager.getUnresponsiveFollowers(
-        RaftNode.FOLLOWER_INACTIVITY_TIMEOUT
+      RaftNode.FOLLOWER_INACTIVITY_TIMEOUT
     );
     for (const nodeStr of unresponsive) {
-        this.logAction(`Follower ${nodeStr} is unresponsive. Removing from cluster.`);
-        const [ip, port] = nodeStr.split(':');
-        this.removeMember({ ip, port: Number(port) });
+      this.logAction(`Follower ${nodeStr} is unresponsive. Removing from cluster.`);
+      const [ip, port] = nodeStr.split(':');
+      this.removeMember({ ip, port: Number(port) });
     }
   }
 
@@ -445,12 +445,12 @@ export class RaftNode {
   }
 
   public requestVote(args: RequestVoteArgs): RequestVoteReply {
-        if (this.isShuttingDown) {
-            return {
-                term: this.state.getTerm(),
-                voteGranted: false
-            };
-        }
+    if (this.isShuttingDown) {
+      return {
+        term: this.state.getTerm(),
+        voteGranted: false
+      };
+    }
 
     this.logAction(
       `Received RequestVote from ${addressToString(
@@ -470,17 +470,16 @@ export class RaftNode {
 
   // use ReplicationManager
   public appendEntries(args: AppendEntriesArgs): AppendEntriesReply {
-        if (this.isShuttingDown) {
-            return {
-                term: this.state.getTerm(),
-                success: false,
-                matchIndex: 0
-            };
-        }
+    if (this.isShuttingDown) {
+      return {
+        term: this.state.getTerm(),
+        success: false,
+        matchIndex: 0
+      };
+    }
 
     this.logAction(
-      `Received AppendEntries from ${addressToString(args.leaderId)} for term ${
-        args.term
+      `Received AppendEntries from ${addressToString(args.leaderId)} for term ${args.term
       } (prevLogIndex=${args.prevLogIndex}, entries=${args.entries.length})`
     );
 
@@ -546,19 +545,15 @@ export class RaftNode {
     // Write commands (SET, DEL, APPEND) - append to log first
     this.log = appendToLog(this.log, this.state.getTerm(), command);
     this.rpcHandler.updateLogReference(this.log);
-    const newEntry = this.log[this.log.length - 1];
+    // const newEntry = this.log[this.log.length - 1];
 
-    this.logAction(
-      `Added command to log: index=${newEntry.index}, term=${newEntry.term}, cmd=${command}`
-    );
+    this.logAction(`Command appended to log, waiting for commit: ${command}`);
 
     this.replicateToFollowers();
 
-    const result = this.kvStore.execute(parsed);
-
     return {
       success: true,
-      result: String(result),
+      result: "Command accepted, waiting for commit",
     };
   }
 
@@ -614,15 +609,13 @@ export class RaftNode {
         // New node - add to cluster addresses
         this.clusterAddresses = response.clusterAddrList!;
         this.logAction(
-          `Node ${nodeKey} added to cluster. Total nodes: ${
-            this.clusterAddresses.length + 1
+          `Node ${nodeKey} added to cluster. Total nodes: ${this.clusterAddresses.length + 1
           }`
         );
       } else {
         // Rejoining node - keep existing cluster addresses
         this.logAction(
-          `Node ${nodeKey} rejoining cluster. Total nodes: ${
-            this.clusterAddresses.length + 1
+          `Node ${nodeKey} rejoining cluster. Total nodes: ${this.clusterAddresses.length + 1
           }`
         );
       }
@@ -787,14 +780,14 @@ export class RaftNode {
     );
   }
 
-    public shutdown(): void {
-        this.isShuttingDown = true;
-        if (this.electionTimer) {
-            this.electionTimer.clear();
-        }
-        if (this.heartbeatTimer) {
-            this.heartbeatTimer.clear();
-        }
-        this.logAction('Shutting down');
+  public shutdown(): void {
+    this.isShuttingDown = true;
+    if (this.electionTimer) {
+      this.electionTimer.clear();
     }
+    if (this.heartbeatTimer) {
+      this.heartbeatTimer.clear();
+    }
+    this.logAction('Shutting down');
+  }
 }
