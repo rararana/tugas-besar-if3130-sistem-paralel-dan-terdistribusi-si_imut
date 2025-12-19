@@ -120,6 +120,13 @@ async function main() {
     res.json(reply);
   });
 
+  // POST /installSnapshot - untuk snapshot replication
+  app.post("/installSnapshot", (req: Request, res: Response) => {
+    const args = req.body;
+    const reply = raftNode.installSnapshot(args);
+    res.json(reply);
+  });
+
   // POST /execute - untuk client command
   app.post("/execute", (req: Request, res: Response) => {
     const args: ClientExecuteArgs = req.body;
@@ -159,7 +166,11 @@ async function main() {
   // GET /info - untuk debug cluster info
   app.get("/info", (req: Request, res: Response) => {
     const info = raftNode.getClusterInfo();
-    res.json(info);
+    const snapshotInfo = raftNode.getSnapshotInfo();
+    res.json({
+      ...info,
+      snapshot: snapshotInfo,
+    });
   });
 
   async function joinCluster(contact: Address, selfAddr: Address): Promise<void> {
