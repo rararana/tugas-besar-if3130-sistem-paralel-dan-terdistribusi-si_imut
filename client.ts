@@ -124,7 +124,9 @@ async function handleSpecialCommand(input: string): Promise<boolean> {
         console.log(`\nLog Entries (${response.log.length} total):`);
         response.log.forEach((entry, idx) => {
           console.log(
-            `  [${idx + 1}] Index=${entry.index}, Term=${entry.term}, Cmd="${entry.command}"`
+            `  [${idx + 1}] Index=${entry.index}, Term=${entry.term}, Cmd="${
+              entry.command
+            }"`
           );
         });
         console.log();
@@ -200,7 +202,7 @@ async function main() {
 
   const serverIp = args[0];
   const serverPort = parseInt(args[1], 10);
-  
+
   if (isNaN(serverPort)) {
     console.error("Error: PORT must be a number");
     process.exit(1);
@@ -217,7 +219,7 @@ async function main() {
 
   while (true) {
     const input = await readConsoleInput();
-    const trimmed = input.trim().toUpperCase();
+    const trimmed = input.trim();
 
     if (trimmed === "EXIT") {
       console.log("\nGoodbye!\n");

@@ -32,11 +32,11 @@ import { LogCompaction } from "./LogCompaction";
 import { serializeSnapshot, deserializeSnapshot } from "./Snapshot";
 
 export class RaftNode {
-    private static readonly HEARTBEAT_INTERVAL = 1000;
-    private static readonly ELECTION_TIMEOUT_MIN = 2000;
-    private static readonly ELECTION_TIMEOUT_MAX = 4000;
-    private static readonly FOLLOWER_INACTIVITY_TIMEOUT =
-        RaftNode.HEARTBEAT_INTERVAL * 5;
+  private static readonly HEARTBEAT_INTERVAL = 1000;
+  private static readonly ELECTION_TIMEOUT_MIN = 2000;
+  private static readonly ELECTION_TIMEOUT_MAX = 4000;
+  private static readonly FOLLOWER_INACTIVITY_TIMEOUT =
+    RaftNode.HEARTBEAT_INTERVAL * 5;
 
   private address: Address;
   private state: ConsensusState;
@@ -66,11 +66,11 @@ export class RaftNode {
 
     this.lastApplied = 0;
 
-        this.replicationManager = new ReplicationManager();
-        this.membershipManager = new MembershipManager();
-        this.kvStore = kvStore;
-        this.isShuttingDown = false;
-        this.logCompaction = new LogCompaction(address);
+    this.replicationManager = new ReplicationManager();
+    this.membershipManager = new MembershipManager();
+    this.kvStore = kvStore;
+    this.isShuttingDown = false;
+    this.logCompaction = new LogCompaction(address);
 
     this.initializeAsFollower();
   }
@@ -327,7 +327,7 @@ export class RaftNode {
     // Check for unresponsive followers, but don't auto-remove
     // Auto-removal can cause issues when followers are installing snapshots
     const unresponsive = this.replicationManager.getUnresponsiveFollowers(
-        RaftNode.FOLLOWER_INACTIVITY_TIMEOUT
+      RaftNode.FOLLOWER_INACTIVITY_TIMEOUT
     );
 
     if (unresponsive.length > 0) {
@@ -335,6 +335,10 @@ export class RaftNode {
       for (const nodeStr of unresponsive) {
         this.logAction(`Warning: Follower ${nodeStr} hasn't responded in ${RaftNode.FOLLOWER_INACTIVITY_TIMEOUT}ms`);
       }
+//     for (const nodeStr of unresponsive) {
+//       this.logAction(`Follower ${nodeStr} is unresponsive. Removing from cluster.`);
+//       const [ip, port] = nodeStr.split(':');
+//       this.removeMember({ ip, port: Number(port) });
     }
   }
 
@@ -613,12 +617,12 @@ export class RaftNode {
   }
 
   public requestVote(args: RequestVoteArgs): RequestVoteReply {
-        if (this.isShuttingDown) {
-            return {
-                term: this.state.getTerm(),
-                voteGranted: false
-            };
-        }
+    if (this.isShuttingDown) {
+      return {
+        term: this.state.getTerm(),
+        voteGranted: false
+      };
+    }
 
     this.logAction(
       `Received RequestVote from ${addressToString(
@@ -731,13 +735,10 @@ export class RaftNode {
 
       this.replicateToFollowers();
 
-      // Execute locally for leader
-      const result = this.kvStore.execute(parsed);
-
-      return {
-          success: true,
-          result: String(result),
-      };
+    return {
+      success: true,
+      result: "Command accepted, waiting for commit",
+    };
   }
   // trigger replication
   private async replicateToFollowers(): Promise<void> {
@@ -791,15 +792,13 @@ export class RaftNode {
         // New node - add to cluster addresses
         this.clusterAddresses = response.clusterAddrList!;
         this.logAction(
-          `Node ${nodeKey} added to cluster. Total nodes: ${
-            this.clusterAddresses.length + 1
+          `Node ${nodeKey} added to cluster. Total nodes: ${this.clusterAddresses.length + 1
           }`
         );
       } else {
         // Rejoining node - keep existing cluster addresses
         this.logAction(
-          `Node ${nodeKey} rejoining cluster. Total nodes: ${
-            this.clusterAddresses.length + 1
+          `Node ${nodeKey} rejoining cluster. Total nodes: ${this.clusterAddresses.length + 1
           }`
         );
       }
@@ -1082,14 +1081,14 @@ export class RaftNode {
     return this.logCompaction.getSnapshotInfo();
   }
 
-    public shutdown(): void {
-        this.isShuttingDown = true;
-        if (this.electionTimer) {
-            this.electionTimer.clear();
-        }
-        if (this.heartbeatTimer) {
-            this.heartbeatTimer.clear();
-        }
-        this.logAction('Shutting down');
-    }
+  public shutdown(): void {
+      this.isShuttingDown = true;
+      if (this.electionTimer) {
+          this.electionTimer.clear();
+      }
+      if (this.heartbeatTimer) {
+          this.heartbeatTimer.clear();
+      }
+      this.logAction('Shutting down');
+  }
 }
