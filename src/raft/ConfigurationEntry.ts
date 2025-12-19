@@ -13,7 +13,6 @@ export interface ApplyMembershipResponse {
   message?: string;
 }
 
-// NEW: Configuration entry untuk joint consensus
 export interface ConfigurationEntry {
   type: "C_old" | "C_old_new" | "C_new";
   addresses: Address[];
@@ -67,7 +66,6 @@ export class MembershipManager {
     };
   }
 
-  // NEW: Create configuration log entry for joint consensus
   createConfigurationLogEntry(
     term: number,
     index: number,
@@ -84,7 +82,6 @@ export class MembershipManager {
     return createLogEntry(term, `CONFIG:${JSON.stringify(config)}`, index);
   }
 
-  // NEW: Parse configuration from log entry
   parseConfigurationEntry(command: string): ConfigurationEntry | null {
     if (!command.startsWith("CONFIG:")) {
       return null;
@@ -96,7 +93,6 @@ export class MembershipManager {
     }
   }
 
-  // NEW: Check if log entry is a configuration entry
   isConfigurationEntry(entry: LogEntry): boolean {
     return entry.command.startsWith("CONFIG:");
   }
