@@ -81,15 +81,20 @@ export class KVStore {
         results.push(`[${i + 1}] ${CommandParser.toString(cmd)}: ${result}`);
       } catch (error) {
         allSucceeded = false;
-        results.push(`[${i + 1}] ${CommandParser.toString(cmd)}: FAILED - ${error}`);
+        results.push(
+          `[${i + 1}] ${CommandParser.toString(cmd)}: FAILED - ${error}`
+        );
         break; // stop on first failure
       }
     }
 
     if (allSucceeded) {
-      const commitResult = this.transactionManager.commitTransaction(transactionId);
+      const commitResult =
+        this.transactionManager.commitTransaction(transactionId);
       if (commitResult.success) {
-        return `Transaction ${transactionId} committed successfully:\n${results.join("\n")}`;
+        return `Transaction ${transactionId} committed successfully:\n${results.join(
+          "\n"
+        )}`;
       } else {
         return `Transaction commit failed: ${commitResult.message}`;
       }
@@ -98,7 +103,9 @@ export class KVStore {
         transactionId,
         this.data
       );
-      return `Transaction ${transactionId} rolled back:\n${results.join("\n")}\nRollback: ${rollbackResult.message}`;
+      return `Transaction ${transactionId} rolled back:\n${results.join(
+        "\n"
+      )}\nRollback: ${rollbackResult.message}`;
     }
   }
 
@@ -132,7 +139,7 @@ export class KVStore {
   }
 
   private get(key: string): string {
-    return this.data.get(key) ?? "";
+    return this.data.get(key) ?? "Key not found";
   }
 
   private set(key: string, value: string): string {
