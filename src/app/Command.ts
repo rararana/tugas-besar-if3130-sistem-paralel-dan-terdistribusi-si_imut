@@ -11,21 +11,23 @@ export class CommandParser {
   public static parse(input: string): Command | string {
     let words = input.split(" ");
 
-    if (words[0] == "PING") {
+    const op = words[0].toUpperCase();
+
+    if (op == "PING") {
       if (words.length != 1) return "Invalid command";
       return {
         operation: "PING",
       };
-    } else if (words[0] == "GET" || words[0] == "DEL" || words[0] == "STRLN") {
+    } else if (op == "GET" || op == "DEL" || op == "STRLN") {
       if (words.length != 2) return "Invalid command";
       return {
-        operation: words[0],
+        operation: op,
         key: words[1],
       };
-    } else if (words[0] == "SET" || words[0] == "APPEND") {
+    } else if (op == "SET" || op == "APPEND") {
       if (words.length != 3) return "Invalid command";
       return {
-        operation: words[0],
+        operation: op,
         key: words[1],
         value: words[2],
       };
