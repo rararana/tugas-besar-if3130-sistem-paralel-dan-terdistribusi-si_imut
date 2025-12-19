@@ -16,7 +16,7 @@ export interface ApplyMembershipResponse {
 export interface ConfigurationEntry {
   type: "C_old" | "C_old_new" | "C_new";
   addresses: Address[];
-  oldAddresses?: Address[]; // For C_old_new
+  oldAddresses?: Address[]; // For C_old_new (joint consensus)
 }
 
 export class MembershipManager {
