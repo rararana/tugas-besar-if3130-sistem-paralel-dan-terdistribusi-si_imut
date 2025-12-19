@@ -1,8 +1,7 @@
 export interface LogEntry {
-    // all the entries must have the term, command, n index, this is structure defenition for log item
-    term: number; // each leader election, the term increases
+    term: number;
     command: string;
-    index: number; //position of entry
+    index: number;
 }
 
 export function createLogEntry(term: number, command: string, index: number): LogEntry {
@@ -13,38 +12,69 @@ export function createLogEntry(term: number, command: string, index: number): Lo
     };
 }
 
-// compare log entry
+/**
+ * Check if log is consistent with leader's prevLogIndex and prevLogTerm
+ * Now supports snapshot offset
+ */
 export function isLogConsistent(
     prevLogIndex: number,
     prevLogTerm: number,
-    log: LogEntry[]
+    log: LogEntry[],
+    lastIncludedIndex: number = 0,
+    lastIncludedTerm: number = 0
 ): boolean {
-    // always consistent
-    if (prevLogIndex === 0) {
-        return true;
+    if (prevLogIndex === 0) return true;
+    
+    // Check if prevLogIndex is exactly the snapshot point
+    if (prevLogIndex === lastIncludedIndex) {
+        return prevLogTerm === lastIncludedTerm;
     }
-    // check
-    if (prevLogIndex > log.length) {
+    
+    // Can't verify entries that are before snapshot
+    if (prevLogIndex < lastIncludedIndex) {
         return false;
     }
-    const entry = log[prevLogIndex - 1]; // log start from 1
-    return entry.term === prevLogTerm && entry.index === prevLogIndex;
+    
+    // Find entry in log by its index field (not array position)
+    const entry = log.find(e => e.index === prevLogIndex);
+    if (!entry) {
+        return false;
+    }
+    
+    return entry.term === prevLogTerm;
 }
 
+/**
+ * Append new entry to log with correct index
+ */
 export function appendToLog(
     log: LogEntry[],
     term: number,
-    command: string
+    command: string,
+    lastIncludedIndex: number = 0
 ): LogEntry[] {
-    const nextIndex = log.length + 1;
+    // Calculate next index: either after last log entry or after snapshot
+    let nextIndex: number;
+    if (log.length > 0) {
+        nextIndex = log[log.length - 1].index + 1;
+    } else {
+        nextIndex = lastIncludedIndex + 1;
+    }
+    
     const newEntry = createLogEntry(term, command, nextIndex);
     return [...log, newEntry];
 }
 
-// for the election
-export function getLastLogInfo(log: LogEntry[]): { term: number, index: number } {
+/**
+ * Get last log info considering snapshot
+ */
+export function getLastLogInfo(
+    log: LogEntry[],
+    lastIncludedIndex: number = 0,
+    lastIncludedTerm: number = 0
+): { term: number; index: number } {
     if (log.length === 0) {
-        return { index: 0, term: 0 };
+        return { index: lastIncludedIndex, term: lastIncludedTerm };
     }
     const lastEntry = log[log.length - 1];
     return { term: lastEntry.term, index: lastEntry.index };

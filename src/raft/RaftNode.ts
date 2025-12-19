@@ -10,6 +10,8 @@ import {
   AppendEntriesReply,
   ClientExecuteReply,
   RequestLogReply,
+  InstallSnapshotArgs,
+  InstallSnapshotReply,
 } from "../types/rpc";
 import {
   TimerHandle,
@@ -25,7 +27,9 @@ import {
   ApplyMembershipResponse,
 } from "./Membership";
 import { KVStore } from "../app/KVStore";
-import { CommandParser, Command } from "../app/Command";
+import { CommandParser } from "../app/Command";
+import { LogCompaction } from "./LogCompaction";
+import { serializeSnapshot, deserializeSnapshot } from "./Snapshot";
 
 export class RaftNode {
   private static readonly HEARTBEAT_INTERVAL = 1000;
@@ -48,6 +52,7 @@ export class RaftNode {
   private membershipManager: MembershipManager;
   private kvStore: KVStore;
   private isShuttingDown: boolean;
+  private logCompaction: LogCompaction;
 
   constructor(address: Address, clusterAddresses: Address[], kvStore: KVStore) {
     this.address = address;
@@ -65,6 +70,7 @@ export class RaftNode {
     this.membershipManager = new MembershipManager();
     this.kvStore = kvStore;
     this.isShuttingDown = false;
+    this.logCompaction = new LogCompaction(address);
 
     this.initializeAsFollower();
   }
@@ -77,7 +83,43 @@ export class RaftNode {
 
   public start(): void {
     this.logAction(`Starting RaftNode at ${addressToString(this.address)}`);
+
+    // Load snapshot if exists
+    this.loadSnapshotOnStart();
+
     this.resetElectionTimer();
+  }
+
+  /**
+   * Load snapshot on startup to restore state
+   */
+  private loadSnapshotOnStart(): void {
+    const snapshot = this.logCompaction.loadSnapshot();
+    if (snapshot) {
+      this.logAction(
+        `Loading snapshot: lastIncludedIndex=${snapshot.lastIncludedIndex}, lastIncludedTerm=${snapshot.lastIncludedTerm}`
+      );
+
+      // Restore KV store state
+      this.kvStore.restore(snapshot.data);
+
+      // Restore cluster addresses if available
+      if (snapshot.clusterAddresses && snapshot.clusterAddresses.length > 0) {
+        this.clusterAddresses = snapshot.clusterAddresses.filter(
+          (addr) => !addressEquals(addr, this.address)
+        );
+      }
+
+      // Update lastApplied to reflect snapshot
+      this.lastApplied = snapshot.lastIncludedIndex;
+
+      // Update commit index
+      this.rpcHandler.setCommitIndex(snapshot.lastIncludedIndex);
+
+      this.logAction(
+        `Snapshot loaded successfully. lastApplied=${this.lastApplied}, clusterSize=${this.clusterAddresses.length + 1}`
+      );
+    }
   }
 
   private resetElectionTimer(): void {
@@ -129,12 +171,33 @@ export class RaftNode {
   }
 
   private requestVotesFromPeers(): void {
-    const lastLog = getLastLogInfo(this.log);
+    // Get last log info considering snapshot
+    const snapshotLastIndex = this.logCompaction.getLastIncludedIndex();
+    const snapshotLastTerm = this.logCompaction.getLastIncludedTerm();
+
+    let lastLogIndex: number;
+    let lastLogTerm: number;
+
+    if (this.log.length > 0) {
+      // We have log entries after snapshot
+      const lastEntry = this.log[this.log.length - 1];
+      lastLogIndex = lastEntry.index;
+      lastLogTerm = lastEntry.term;
+    } else if (snapshotLastIndex > 0) {
+      // No log entries, but we have snapshot
+      lastLogIndex = snapshotLastIndex;
+      lastLogTerm = snapshotLastTerm;
+    } else {
+      // No log and no snapshot
+      lastLogIndex = 0;
+      lastLogTerm = 0;
+    }
+
     const args: RequestVoteArgs = {
       term: this.state.getTerm(),
       candidateId: this.address,
-      lastLogIndex: lastLog.index,
-      lastLogTerm: lastLog.term,
+      lastLogIndex: lastLogIndex,
+      lastLogTerm: lastLogTerm,
     };
 
     for (const peer of this.clusterAddresses) {
@@ -217,7 +280,11 @@ export class RaftNode {
 
   // use ReplicationManager
   private initializeLeaderState(): void {
-    const lastLogIndex = this.log.length;
+    // Calculate the last log index including snapshot
+    const snapshotLastIndex = this.logCompaction.getLastIncludedIndex();
+    const lastLogIndex = this.log.length > 0
+      ? this.log[this.log.length - 1].index
+      : snapshotLastIndex;
 
     this.replicationManager.resetAll(lastLogIndex);
 
@@ -227,6 +294,7 @@ export class RaftNode {
       }
 
       const key = addressToString(peer);
+      // Initialize with lastLogIndex - followers might be up to date
       this.replicationManager.initializeNode(key, lastLogIndex);
     }
   }
@@ -249,8 +317,6 @@ export class RaftNode {
       return;
     }
 
-    this.logAction(`Sending heartbeats`);
-
     for (const peer of this.clusterAddresses) {
       if (addressEquals(peer, this.address)) {
         continue;
@@ -258,44 +324,88 @@ export class RaftNode {
       this.sendAppendEntries(peer);
     }
 
+    // Check for unresponsive followers, but don't auto-remove
+    // Auto-removal can cause issues when followers are installing snapshots
     const unresponsive = this.replicationManager.getUnresponsiveFollowers(
       RaftNode.FOLLOWER_INACTIVITY_TIMEOUT
     );
-    for (const nodeStr of unresponsive) {
-      this.logAction(`Follower ${nodeStr} is unresponsive. Removing from cluster.`);
-      const [ip, port] = nodeStr.split(':');
-      this.removeMember({ ip, port: Number(port) });
-    }
-  }
 
-  // use ReplicationManager
-  private async sendAppendEntries(peer: Address): Promise<void> {
-    const peerKey = addressToString(peer);
-
-    const args = this.replicationManager.createAppendEntriesRequest(
-      peerKey,
-      this.state.getTerm(),
-      this.address,
-      this.log,
-      this.rpcHandler.getCommitIndex()
-    );
-
-    try {
-      const url = `http://${peer.ip}:${peer.port}/appendEntries`;
-      const response = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(args),
-      });
-
-      if (response.ok) {
-        const reply: AppendEntriesReply = await response.json();
-        this.handleAppendEntriesReply(reply, peer);
+    if (unresponsive.length > 0) {
+      // Only log warning, don't remove
+      for (const nodeStr of unresponsive) {
+        this.logAction(`Warning: Follower ${nodeStr} hasn't responded in ${RaftNode.FOLLOWER_INACTIVITY_TIMEOUT}ms`);
       }
-    } catch (error) {
-      // network errors
+//     for (const nodeStr of unresponsive) {
+//       this.logAction(`Follower ${nodeStr} is unresponsive. Removing from cluster.`);
+//       const [ip, port] = nodeStr.split(':');
+//       this.removeMember({ ip, port: Number(port) });
     }
   }
+
+  private async sendAppendEntries(peer: Address): Promise<void> {
+      const peerKey = addressToString(peer);
+      const nextIndex = this.replicationManager.getNextIndex(peerKey) || 1;
+      const snapshotLastIndex = this.logCompaction.getLastIncludedIndex();
+      const snapshotLastTerm = this.logCompaction.getLastIncludedTerm();
+
+      // If follower needs entries that are already in snapshot, send snapshot instead
+      if (snapshotLastIndex > 0 && nextIndex <= snapshotLastIndex) {
+          if (!this.replicationManager.shouldSendSnapshot(peerKey)) {
+              // Send heartbeat during cooldown
+              const heartbeatArgs = {
+                  term: this.state.getTerm(),
+                  leaderId: this.address,
+                  prevLogIndex: snapshotLastIndex,
+                  prevLogTerm: snapshotLastTerm,
+                  entries: [],
+                  leaderCommit: this.rpcHandler.getCommitIndex(),
+              };
+
+              try {
+                  const url = `http://${peer.ip}:${peer.port}/appendEntries`;
+                  await fetch(url, {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify(heartbeatArgs),
+                  });
+              } catch (error) {
+                  // Ignore heartbeat errors
+              }
+              return;
+          }
+
+          this.replicationManager.markSnapshotSent(peerKey);
+          this.sendInstallSnapshot(peer);
+          return;
+      }
+
+      const args = this.replicationManager.createAppendEntriesRequest(
+          peerKey,
+          this.state.getTerm(),
+          this.address,
+          this.log,
+          this.rpcHandler.getCommitIndex(),
+          snapshotLastIndex,  
+          snapshotLastTerm  
+      );
+
+      try {
+          const url = `http://${peer.ip}:${peer.port}/appendEntries`;
+          const response = await fetch(url, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(args),
+          });
+
+          if (response.ok) {
+              const reply: AppendEntriesReply = await response.json();
+              this.handleAppendEntriesReply(reply, peer);
+          }
+      } catch (error) {
+          // Silent fail
+      }
+  }
+
 
   // use ReplicationManager
   public handleAppendEntriesReply(
@@ -337,6 +447,12 @@ export class RaftNode {
     const currentCommit = this.rpcHandler.getCommitIndex();
     const isJoint = this.state.isInJointConsensus();
 
+    // Calculate actual last log index considering snapshot
+    const snapshotLastIndex = this.logCompaction.getLastIncludedIndex();
+    const lastLogIndex = this.log.length > 0
+      ? this.log[this.log.length - 1].index
+      : snapshotLastIndex;
+
     let newCommitIndex: number;
 
     if (isJoint) {
@@ -348,7 +464,7 @@ export class RaftNode {
 
       newCommitIndex = this.replicationManager.calculateCommitIndex(
         currentCommit,
-        this.log.length,
+        lastLogIndex,
         this.state.getTerm(),
         this.log,
         newPeerCount,
@@ -358,7 +474,7 @@ export class RaftNode {
     } else {
       newCommitIndex = this.replicationManager.calculateCommitIndex(
         currentCommit,
-        this.log.length,
+        lastLogIndex,
         this.state.getTerm(),
         this.log,
         this.clusterAddresses.length,
@@ -378,10 +494,31 @@ export class RaftNode {
   // apply committed entries to KVStore
   private applyCommittedEntries(): void {
     const commitIndex = this.rpcHandler.getCommitIndex();
+    const snapshotLastIndex = this.logCompaction.getLastIncludedIndex();
 
     while (this.lastApplied < commitIndex) {
       this.lastApplied++;
-      const entry = this.log[this.lastApplied - 1];
+
+      // Skip entries already in snapshot
+      if (this.lastApplied <= snapshotLastIndex) {
+        continue;
+      }
+
+      // Find entry in log (entries have absolute indices)
+      let entry: LogEntry | undefined;
+      for (let i = 0; i < this.log.length; i++) {
+        if (this.log[i].index === this.lastApplied) {
+          entry = this.log[i];
+          break;
+        }
+      }
+
+      if (!entry) {
+        this.logAction(
+          `Warning: Cannot find entry with index ${this.lastApplied} in log (logLength=${this.log.length}, snapshotLastIndex=${snapshotLastIndex})`
+        );
+        continue;
+      }
 
       this.logAction(`Applying entry ${entry.index}: ${entry.command}`);
 
@@ -402,6 +539,41 @@ export class RaftNode {
           this.logAction(`Executed: ${entry.command} -> ${result}`);
         }
       }
+    }
+
+    // Trigger log compaction if needed
+    this.checkAndCompactLog();
+  }
+
+  /**
+   * Check if log compaction should be triggered and perform it
+   */
+  private checkAndCompactLog(): void {
+    const snapshotLastIndex = this.logCompaction.getLastIncludedIndex();
+    const entriesBeyondSnapshot = this.lastApplied - snapshotLastIndex;
+
+    if (entriesBeyondSnapshot >= 100) {
+      this.logAction(
+        `Triggering log compaction. lastApplied: ${this.lastApplied}, snapshotLastIndex: ${snapshotLastIndex}, entries beyond snapshot: ${entriesBeyondSnapshot}`
+      );
+
+      // Create snapshot with current state
+      const kvStoreSnapshot = this.kvStore.snapshot();
+      const compactedLog = this.logCompaction.createSnapshot(
+        this.lastApplied,
+        this.log,
+        kvStoreSnapshot,
+        [...this.clusterAddresses, this.address]
+      );
+
+      // Update log with compacted version
+      this.log = compactedLog;
+      this.rpcHandler.updateLogReference(this.log);
+
+      const snapshotInfo = this.logCompaction.getSnapshotInfo();
+      this.logAction(
+        `Log compaction completed. New log length: ${this.log.length}, snapshot covers up to index ${snapshotInfo.lastIncludedIndex}`
+      );
     }
   }
 
@@ -468,95 +640,106 @@ export class RaftNode {
     return reply;
   }
 
-  // use ReplicationManager
   public appendEntries(args: AppendEntriesArgs): AppendEntriesReply {
-    if (this.isShuttingDown) {
-      return {
-        term: this.state.getTerm(),
-        success: false,
-        matchIndex: 0
-      };
-    }
-
-    this.logAction(
-      `Received AppendEntries from ${addressToString(args.leaderId)} for term ${args.term
-      } (prevLogIndex=${args.prevLogIndex}, entries=${args.entries.length})`
-    );
-
-    if (args.term >= this.state.getTerm()) {
-      this.state.setTerm(args.term);
-      this.state.convertToFollower(args.leaderId);
-    }
-
-    const result = this.replicationManager.handleAppendEntriesRequest(
-      args,
-      this.state.getTerm(),
-      this.log
-    );
-
-    if (result.response.success) {
-      this.log = result.log;
-      this.rpcHandler.updateLogReference(this.log);
-
-      const currentCommit = this.rpcHandler.getCommitIndex();
-      if (args.leaderCommit > currentCommit) {
-        const newCommit = Math.min(args.leaderCommit, this.log.length);
-        this.rpcHandler.setCommitIndex(newCommit);
-        this.logAction(`Updated commitIndex from leader: ${newCommit}`);
-
-        // Apply committed entries
-        this.applyCommittedEntries();
+      if (this.isShuttingDown) {
+          return {
+              term: this.state.getTerm(),
+              success: false,
+              matchIndex: 0
+          };
       }
 
-      this.resetElectionTimer();
-    }
+      this.logAction(
+          `Received AppendEntries from ${addressToString(args.leaderId)} for term ${
+              args.term
+          } (prevLogIndex=${args.prevLogIndex}, entries=${args.entries.length})`
+      );
 
-    return result.response;
+      if (args.term >= this.state.getTerm()) {
+          this.state.setTerm(args.term);
+          this.state.convertToFollower(args.leaderId);
+      }
+
+      const snapshotLastIndex = this.logCompaction.getLastIncludedIndex();
+      const snapshotLastTerm = this.logCompaction.getLastIncludedTerm();
+
+      const result = this.replicationManager.handleAppendEntriesRequest(
+          args,
+          this.state.getTerm(),
+          this.log,
+          snapshotLastIndex, 
+          snapshotLastTerm   
+      );
+
+      if (result.response.success) {
+          this.log = result.log;
+          this.rpcHandler.updateLogReference(this.log);
+
+          const currentCommit = this.rpcHandler.getCommitIndex();
+          if (args.leaderCommit > currentCommit) {
+              // Find the actual last log index
+              const lastLogIndex = this.log.length > 0 
+                  ? this.log[this.log.length - 1].index 
+                  : snapshotLastIndex;
+              
+              const newCommit = Math.min(args.leaderCommit, lastLogIndex);
+              this.rpcHandler.setCommitIndex(newCommit);
+              this.logAction(`Updated commitIndex from leader: ${newCommit}`);
+
+              this.applyCommittedEntries();
+          }
+
+          this.resetElectionTimer();
+      }
+
+      return result.response;
   }
 
   public execute(command: string): ClientExecuteReply {
-    if (!this.state.isLeader()) {
-      return {
-        success: false,
-        leaderAddress: this.state.getLeaderId() || undefined,
-      };
-    }
+      if (!this.state.isLeader()) {
+          return {
+              success: false,
+              leaderAddress: this.state.getLeaderId() || undefined,
+          };
+      }
 
-    const parsed = CommandParser.parse(command);
-    if (typeof parsed === "string") {
-      return {
-        success: true,
-        result: parsed,
-      };
-    }
+      const parsed = CommandParser.parse(command);
+      if (typeof parsed === "string") {
+          return {
+              success: true,
+              result: parsed,
+          };
+      }
 
-    if (
-      parsed.operation === "GET" ||
-      parsed.operation === "STRLN" ||
-      parsed.operation === "PING"
-    ) {
-      const result = this.kvStore.execute(parsed);
-      return {
-        success: true,
-        result: String(result),
-      };
-    }
+      if (
+          parsed.operation === "GET" ||
+          parsed.operation === "STRLN" ||
+          parsed.operation === "PING"
+      ) {
+          const result = this.kvStore.execute(parsed);
+          return {
+              success: true,
+              result: String(result),
+          };
+      }
 
-    // Write commands (SET, DEL, APPEND) - append to log first
-    this.log = appendToLog(this.log, this.state.getTerm(), command);
-    this.rpcHandler.updateLogReference(this.log);
-    // const newEntry = this.log[this.log.length - 1];
+      // Write commands - append to log with snapshot offset
+      const snapshotLastIndex = this.logCompaction.getLastIncludedIndex();
+      this.log = appendToLog(this.log, this.state.getTerm(), command, snapshotLastIndex);
+      this.rpcHandler.updateLogReference(this.log);
+      const newEntry = this.log[this.log.length - 1];
 
-    this.logAction(`Command appended to log, waiting for commit: ${command}`);
+      this.logAction(
+          `Added command to log: index=${newEntry.index}, term=${newEntry.term}, cmd=${command}`
+      );
 
-    this.replicateToFollowers();
+      this.replicateToFollowers();
 
     return {
       success: true,
       result: "Command accepted, waiting for commit",
     };
   }
-
   // trigger replication
   private async replicateToFollowers(): Promise<void> {
     for (const peer of this.clusterAddresses) {
@@ -780,14 +963,132 @@ export class RaftNode {
     );
   }
 
+  /**
+   * Send InstallSnapshot RPC to a follower
+   */
+  private async sendInstallSnapshot(peer: Address): Promise<void> {
+    const snapshot = this.logCompaction.loadSnapshot();
+    if (!snapshot) {
+      return;
+    }
+
+    const args: InstallSnapshotArgs = {
+      term: this.state.getTerm(),
+      leaderId: this.address,
+      lastIncludedIndex: snapshot.lastIncludedIndex,
+      lastIncludedTerm: snapshot.lastIncludedTerm,
+      data: serializeSnapshot(snapshot),
+    };
+
+    try {
+      const url = `http://${peer.ip}:${peer.port}/installSnapshot`;
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(args),
+        signal: AbortSignal.timeout(5000),
+      });
+
+      if (response.ok) {
+        const reply: InstallSnapshotReply = await response.json();
+        this.handleInstallSnapshotReply(reply, peer);
+      }
+    } catch (error) {
+      // Silent fail - will retry on next heartbeat if needed
+      this.handleInstallSnapshotReply(
+        { term: this.state.getTerm(), success: false },
+        peer
+      );
+    }
+  }
+
+  /**
+   * Handle InstallSnapshot RPC from leader
+   */
+  public installSnapshot(args: InstallSnapshotArgs): InstallSnapshotReply {
+    if (this.isShuttingDown) {
+      return { term: this.state.getTerm(), success: false };
+    }
+
+    if (args.term < this.state.getTerm()) {
+      return { term: this.state.getTerm(), success: false };
+    }
+
+    if (args.term > this.state.getTerm()) {
+      this.state.setTerm(args.term);
+      this.state.convertToFollower(args.leaderId);
+      this.resetElectionTimer();
+    }
+
+    const currentSnapshotIndex = this.logCompaction.getLastIncludedIndex();
+    if (args.lastIncludedIndex <= currentSnapshotIndex) {
+      return { term: this.state.getTerm(), success: true };
+    }
+
+    const snapshot = deserializeSnapshot(args.data);
+    this.logCompaction.installSnapshot(snapshot);
+    this.kvStore.restore(snapshot.data);
+
+    const snapshotLastIndex = this.logCompaction.getLastIncludedIndex();
+    this.log = this.log.filter((entry) => entry.index > snapshotLastIndex);
+    this.rpcHandler.updateLogReference(this.log);
+
+    this.lastApplied = snapshot.lastIncludedIndex;
+    if (this.rpcHandler.getCommitIndex() < snapshot.lastIncludedIndex) {
+      this.rpcHandler.setCommitIndex(snapshot.lastIncludedIndex);
+    }
+
+    this.resetElectionTimer();
+    return { term: this.state.getTerm(), success: true };
+  }
+
+  /**
+   * Handle InstallSnapshot reply from follower
+   */
+  private handleInstallSnapshotReply(
+    reply: InstallSnapshotReply,
+    from: Address
+  ): void {
+    if (reply.term > this.state.getTerm()) {
+      this.state.setTerm(reply.term);
+      this.state.convertToFollower(null);
+      this.resetElectionTimer();
+      return;
+    }
+
+    if (!this.state.isLeader()) {
+      return;
+    }
+
+    const peerKey = addressToString(from);
+
+    if (reply.success) {
+      const snapshotLastIndex = this.logCompaction.getLastIncludedIndex();
+      this.replicationManager.clearSnapshotSent(peerKey);
+      this.replicationManager.initializeNode(peerKey, snapshotLastIndex);
+      this.sendAppendEntries(from);
+    }
+  }
+
+  /**
+   * Get snapshot info for debugging
+   */
+  public getSnapshotInfo(): {
+    lastIncludedIndex: number;
+    lastIncludedTerm: number;
+    hasSnapshot: boolean;
+  } {
+    return this.logCompaction.getSnapshotInfo();
+  }
+
   public shutdown(): void {
-    this.isShuttingDown = true;
-    if (this.electionTimer) {
-      this.electionTimer.clear();
-    }
-    if (this.heartbeatTimer) {
-      this.heartbeatTimer.clear();
-    }
-    this.logAction('Shutting down');
+      this.isShuttingDown = true;
+      if (this.electionTimer) {
+          this.electionTimer.clear();
+      }
+      if (this.heartbeatTimer) {
+          this.heartbeatTimer.clear();
+      }
+      this.logAction('Shutting down');
   }
 }
