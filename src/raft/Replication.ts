@@ -1,120 +1,161 @@
 import { LogEntry, isLogConsistent } from "./LogEntry";
 import { Address } from "../struct/Address";
 
-// structure response from followers
 export interface AppendEntriesResponse {
-  term: number;
-  success: boolean;
-  matchIndex?: number; // last index Ithat successfully to replicate
+    term: number;
+    success: boolean;
+    matchIndex?: number;
 }
 
-// structure request by leader to followers
 export interface AppendEntriesRequest {
-  term: number;
-  leaderId: Address;
-  prevLogIndex: number;
-  prevLogTerm: number;
-  entries: LogEntry[];
-  leaderCommit: number;
+    term: number;
+    leaderId: Address;
+    prevLogIndex: number;
+    prevLogTerm: number;
+    entries: LogEntry[];
+    leaderCommit: number;
 }
 
 export class ReplicationManager {
-    private nextIndex: Map<string, number>; // next last index must send, map -> the node
-    private matchIndex: Map<string, number>; //last index already confirm success
-    private lastContact: Map<string, number>; // timestamp of last successful contact
+    private nextIndex: Map<string, number>;
+    private matchIndex: Map<string, number>;
+    private lastContact: Map<string, number>;
+    private lastSnapshotSent: Map<string, number>;
 
     constructor() {
         this.nextIndex = new Map();
         this.matchIndex = new Map();
         this.lastContact = new Map();
+        this.lastSnapshotSent = new Map();
     }
 
-    //  if new leader or new node join
     initializeNode(nodeAddr: string, lastLogIndex: number): void {
-        this.nextIndex.set(nodeAddr, lastLogIndex + 1); // assumption: follower up to date
+        this.nextIndex.set(nodeAddr, lastLogIndex + 1);
         this.matchIndex.set(nodeAddr, 0);
-        this.lastContact.set(nodeAddr, Date.now()); // Initialize contact time
+        this.lastContact.set(nodeAddr, Date.now());
     }
 
-    // when new node become a leader
     resetAll(lastLogIndex: number): void {
         this.nextIndex.clear();
         this.matchIndex.clear();
         this.lastContact.clear();
+        this.lastSnapshotSent.clear();
+    }
+    
+    shouldSendSnapshot(nodeAddr: string, cooldownMs: number = 5000): boolean {
+        const lastSent = this.lastSnapshotSent.get(nodeAddr);
+        if (!lastSent) return true;
+        return (Date.now() - lastSent) > cooldownMs;
+    }
+    
+    markSnapshotSent(nodeAddr: string): void {
+        this.lastSnapshotSent.set(nodeAddr, Date.now());
+    }
+    
+    clearSnapshotSent(nodeAddr: string): void {
+        this.lastSnapshotSent.delete(nodeAddr);
     }
 
-  // request for the follower, leader send (leader)
-  createAppendEntriesRequest(
-    nodeAddr: string,
-    currentTerm: number,
-    leaderId: Address,
-    log: LogEntry[],
-    commitIndex: number
-  ): AppendEntriesRequest {
-    const nextIdx = this.getNextIndex(nodeAddr) || 1; // log index that haven't own by follower
-    const prevLogIndex = nextIdx - 1;
-    const prevLogTerm =
-      prevLogIndex > 0 && prevLogIndex <= log.length
-        ? log[prevLogIndex - 1].term
-        : 0;
+    createAppendEntriesRequest(
+        nodeAddr: string,
+        currentTerm: number,
+        leaderId: Address,
+        log: LogEntry[],
+        commitIndex: number,
+        snapshotLastIndex: number = 0,
+        snapshotLastTerm: number = 0
+    ): AppendEntriesRequest {
+        const nextIdx = this.getNextIndex(nodeAddr) || (snapshotLastIndex + 1);
+        const prevLogIndex = nextIdx - 1;
+        
+        let prevLogTerm = 0;
+        
+        // Determine prevLogTerm
+        if (prevLogIndex === snapshotLastIndex) {
+            prevLogTerm = snapshotLastTerm;
+        } else if (prevLogIndex > snapshotLastIndex) {
+            // Find entry by index, not by array position
+            const entry = log.find(e => e.index === prevLogIndex);
+            if (entry) {
+                prevLogTerm = entry.term;
+            }
+        }
 
-    //  get the entries that want to send
-    const entries = nextIdx <= log.length ? log.slice(nextIdx - 1) : [];
-    return {
-      term: currentTerm,
-      leaderId,
-      prevLogIndex,
-      prevLogTerm,
-      entries,
-      leaderCommit: commitIndex,
-    };
-  }
-
-  // receive the packet n response (follower)
-  handleAppendEntriesRequest(
-    request: AppendEntriesRequest,
-    currentTerm: number,
-    log: LogEntry[]
-  ): { log: LogEntry[]; response: AppendEntriesResponse } {
-    const response: AppendEntriesResponse = {
-      term: currentTerm,
-      success: false,
-    };
-
-    // reject if leader term smaller
-    if (request.term < currentTerm) {
-      return { log, response };
+        // Get entries starting from nextIdx
+        let entries: LogEntry[] = [];
+        if (nextIdx > snapshotLastIndex && log.length > 0) {
+            entries = log.filter(e => e.index >= nextIdx);
+        }
+        
+        return {
+            term: currentTerm,
+            leaderId,
+            prevLogIndex,
+            prevLogTerm,
+            entries,
+            leaderCommit: commitIndex,
+        };
     }
 
-    // check log consistency
-    if (!isLogConsistent(request.prevLogIndex, request.prevLogTerm, log)) {
-      return { log, response };
+    handleAppendEntriesRequest(
+        request: AppendEntriesRequest,
+        currentTerm: number,
+        log: LogEntry[],
+        snapshotLastIndex: number = 0,
+        snapshotLastTerm: number = 0
+    ): { log: LogEntry[]; response: AppendEntriesResponse } {
+        const response: AppendEntriesResponse = {
+            term: currentTerm,
+            success: false,
+        };
+
+        if (request.term < currentTerm) {
+            return { log, response };
+        }
+
+        // Check log consistency with snapshot support
+        if (!isLogConsistent(
+            request.prevLogIndex,
+            request.prevLogTerm,
+            log,
+            snapshotLastIndex,
+            snapshotLastTerm
+        )) {
+            return { log, response };
+        }
+
+        let newLog = [...log];
+
+        // Remove conflicting entries
+        if (request.entries.length > 0) {
+            // Keep only entries before prevLogIndex
+            newLog = newLog.filter(e => e.index <= request.prevLogIndex);
+        }
+
+        // Append new entries
+        for (const entry of request.entries) {
+            // Skip if we already have this entry with same term
+            const existing = newLog.find(e => e.index === entry.index);
+            if (!existing || existing.term !== entry.term) {
+                // Remove this index and all after it, then add new entry
+                newLog = newLog.filter(e => e.index < entry.index);
+                newLog.push({
+                    term: entry.term,
+                    command: entry.command,
+                    index: entry.index,
+                });
+            }
+        }
+
+        // Sort by index to maintain order
+        newLog.sort((a, b) => a.index - b.index);
+
+        response.success = true;
+        response.matchIndex = request.prevLogIndex + request.entries.length;
+
+        return { log: newLog, response };
     }
 
-    // copy
-    let newLog = [...log];
-
-    // if there's conflicting entries, remove from prevLogIndex + 1 to back
-    if (request.entries.length > 0 && request.prevLogIndex < newLog.length) {
-      newLog = newLog.slice(0, request.prevLogIndex);
-    }
-
-    //append new entries
-    for (const entry of request.entries) {
-      newLog.push({
-        term: entry.term,
-        command: entry.command,
-        index: entry.index, // index from leader
-      });
-    }
-
-    response.success = true;
-    response.matchIndex = request.prevLogIndex + request.entries.length;
-
-    return { log: newLog, response };
-  }
-
-    //leader receive from follower (leader)
     handleAppendEntriesResponse(
         nodeAddr: string,
         response: AppendEntriesResponse,
@@ -124,105 +165,102 @@ export class ReplicationManager {
             const matchIdx = response.matchIndex || 0;
             this.matchIndex.set(nodeAddr, matchIdx);
             this.nextIndex.set(nodeAddr, matchIdx + 1);
-            this.lastContact.set(nodeAddr, Date.now()); // Update contact time on success
+            this.lastContact.set(nodeAddr, Date.now());
             return true;
         } else {
-            // decrement next index n retry (happened when log not consistent)
             const currentNext = this.getNextIndex(nodeAddr) || 1;
             this.nextIndex.set(nodeAddr, Math.max(1, currentNext - 1));
             return false;
         }
     }
 
-  // after send n receive, check if min 50%+1 ack
-  calculateCommitIndex(
-    currentCommitIndex: number,
-    lastLogIndex: number,
-    currentTerm: number,
-    log: LogEntry[],
-    peerCount: number,
-    isJointConsensus: boolean = false,
-    oldPeerCount?: number // For joint consensus
-  ): number {
-    if (!isJointConsensus) {
-      // Normal case: single configuration
-      const totalNodes = peerCount + 1;
-      const minimumAck = Math.floor(totalNodes / 2) + 1;
+    calculateCommitIndex(
+        currentCommitIndex: number,
+        lastLogIndex: number,
+        currentTerm: number,
+        log: LogEntry[],
+        peerCount: number,
+        isJointConsensus: boolean = false,
+        oldPeerCount?: number
+    ): number {
+        if (!isJointConsensus) {
+            const totalNodes = peerCount + 1;
+            const minimumAck = Math.floor(totalNodes / 2) + 1;
 
-      for (let n = lastLogIndex; n > currentCommitIndex; n--) {
-        if (log[n - 1].term !== currentTerm) {
-          continue;
+            for (let n = lastLogIndex; n > currentCommitIndex; n--) {
+                // Find entry by index
+                const entry = log.find(e => e.index === n);
+                if (!entry || entry.term !== currentTerm) {
+                    continue;
+                }
+
+                let replicatedCount = 1; // Leader
+                for (const matchIdx of this.matchIndex.values()) {
+                    if (matchIdx >= n) {
+                        replicatedCount++;
+                    }
+                }
+
+                if (replicatedCount >= minimumAck) {
+                    return n;
+                }
+            }
+        } else {
+            const oldTotalNodes = (oldPeerCount || 0) + 1;
+            const newTotalNodes = peerCount + 1;
+            const oldMinimumAck = Math.floor(oldTotalNodes / 2) + 1;
+            const newMinimumAck = Math.floor(newTotalNodes / 2) + 1;
+
+            for (let n = lastLogIndex; n > currentCommitIndex; n--) {
+                const entry = log.find(e => e.index === n);
+                if (!entry || entry.term !== currentTerm) {
+                    continue;
+                }
+
+                let oldReplicatedCount = 1;
+                let newReplicatedCount = 1;
+
+                for (const matchIdx of this.matchIndex.values()) {
+                    if (matchIdx >= n) {
+                        oldReplicatedCount++;
+                        newReplicatedCount++;
+                    }
+                }
+
+                if (
+                    oldReplicatedCount >= oldMinimumAck &&
+                    newReplicatedCount >= newMinimumAck
+                ) {
+                    return n;
+                }
+            }
         }
 
-        let replicatedCount = 1;
-        for (const matchIdx of this.matchIndex.values()) {
-          if (matchIdx >= n) {
-            replicatedCount++;
-          }
-        }
-
-        if (replicatedCount >= minimumAck) {
-          return n;
-        }
-      }
-    } else {
-      // Joint consensus: need majority in BOTH C_old and C_new
-      const oldTotalNodes = (oldPeerCount || 0) + 1;
-      const newTotalNodes = peerCount + 1;
-      const oldMinimumAck = Math.floor(oldTotalNodes / 2) + 1;
-      const newMinimumAck = Math.floor(newTotalNodes / 2) + 1;
-
-      for (let n = lastLogIndex; n > currentCommitIndex; n--) {
-        if (log[n - 1].term !== currentTerm) {
-          continue;
-        }
-
-        let oldReplicatedCount = 1; // leader
-        let newReplicatedCount = 1; // leader
-
-        // Count matches in both configurations
-        for (const matchIdx of this.matchIndex.values()) {
-          if (matchIdx >= n) {
-            oldReplicatedCount++;
-            newReplicatedCount++;
-          }
-        }
-
-        // Need majority in BOTH configurations
-        if (
-          oldReplicatedCount >= oldMinimumAck &&
-          newReplicatedCount >= newMinimumAck
-        ) {
-          return n;
-        }
-      }
+        return currentCommitIndex;
     }
 
-    return currentCommitIndex;
-  }
-
-  getUnresponsiveFollowers(timeout: number): string[] {
-    const now = Date.now();
-    const unresponsive: string[] = [];
-    for (const [nodeAddr, lastContactTime] of this.lastContact.entries()) {
-        if (now - lastContactTime > timeout) {
-            unresponsive.push(nodeAddr);
+    getUnresponsiveFollowers(timeout: number): string[] {
+        const now = Date.now();
+        const unresponsive: string[] = [];
+        for (const [nodeAddr, lastContactTime] of this.lastContact.entries()) {
+            if (now - lastContactTime > timeout) {
+                unresponsive.push(nodeAddr);
+            }
         }
+        return unresponsive;
     }
-    return unresponsive;
-  }
 
-  removeNode(nodeAddr: string): void {
-      this.nextIndex.delete(nodeAddr);
-      this.matchIndex.delete(nodeAddr);
-      this.lastContact.delete(nodeAddr);
-  }
+    removeNode(nodeAddr: string): void {
+        this.nextIndex.delete(nodeAddr);
+        this.matchIndex.delete(nodeAddr);
+        this.lastContact.delete(nodeAddr);
+    }
 
-  getMatchIndex(nodeAddr: string): number {
-    return this.matchIndex.get(nodeAddr) || 0;
-  }
+    getMatchIndex(nodeAddr: string): number {
+        return this.matchIndex.get(nodeAddr) || 0;
+    }
 
-  getNextIndex(nodeAddr: string): number {
-    return this.nextIndex.get(nodeAddr) || 1;
-  }
+    getNextIndex(nodeAddr: string): number {
+        return this.nextIndex.get(nodeAddr) || 1;
+    }
 }

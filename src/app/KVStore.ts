@@ -8,6 +8,27 @@ export class KVStore {
   }
 
   /**
+   * Create a snapshot of the current KV store state
+   */
+  public snapshot(): Map<string, string> {
+    return new Map(this.data);
+  }
+
+  /**
+   * Restore KV store state from a snapshot
+   */
+  public restore(snapshot: Map<string, string>): void {
+    this.data = new Map(snapshot);
+  }
+
+  /**
+   * Get the current data (for debugging/inspection)
+   */
+  public getData(): Map<string, string> {
+    return new Map(this.data);
+  }
+
+  /**
    Dipanggil RaftNode saat log sudah committed
    */
   public execute(cmd: Command): string | number {
