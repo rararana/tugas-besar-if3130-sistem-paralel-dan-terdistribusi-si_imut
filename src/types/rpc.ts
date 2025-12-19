@@ -43,3 +43,16 @@ export interface RequestLogReply {
     log: LogEntry[];
     leaderAddress?: Address;
 }
+
+export interface InstallSnapshotArgs {
+    term: number;
+    leaderId: Address;
+    lastIncludedIndex: number;
+    lastIncludedTerm: number;
+    data: string; // Serialized snapshot data
+}
+
+export interface InstallSnapshotReply {
+    term: number;
+    success: boolean;
+}
